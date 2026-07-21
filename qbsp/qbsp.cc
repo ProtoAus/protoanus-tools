@@ -1294,6 +1294,38 @@ static void ProcessEntity(mapentity_t &entity, hull_index_t hullnum)
 
     // needs to come after any face creation
     MakeMarkFaces(tree.headnode);
+
+    // External mesh triangles: injected as faces the same way _super_detail does,
+    // bypassing BSP splitting. No planenum flip here - unlike a brush side (whose plane
+    // points out of the brush), these already carry the orientation of the source
+    // triangle, fixed up in ProcessExternalMeshEntity.
+    //
+    // This runs AFTER MakeMarkFaces on purpose. MakeMarkFaces only knows how to mark a
+    // face that lies on its node's splitting plane, which a mesh triangle does not, so
+    // each one is marked into its leafs explicitly instead. Everything downstream
+    // (EmitVertices, TJunc, EmitFaces) still sees them on the facelist.
+    if (map.is_world_entity(entity) && !hullnum.value_or(0)) {
+        for (auto &side : map.mesh_faces) {
+            if (!side->winding.size()) {
+                continue;
+            }
+
+            auto f = std::make_unique<face_t>();
+
+            f->texinfo = side->texinfo;
+            f->planenum = side->planenum;
+            f->portal = nullptr;
+            f->original_side = side.get();
+            f->w = side->winding.clone();
+            f->contents = {side->contents, side->contents};
+
+            UpdateFaceSphere(f.get());
+
+            MarkFaceInLeafs(f.get(), tree.headnode);
+
+            tree.headnode->get_nodedata()->facelist.push_back(std::move(f));
+        }
+    }
     FixupDetailFence(tree);
 
     CountLeafs(tree.headnode);

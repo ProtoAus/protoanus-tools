@@ -314,6 +314,25 @@ static void AddMarksurfaces_r(face_t *face, std::unique_ptr<face_t> face_copy, n
 
 /*
 ================
+MarkFaceInLeafs
+
+Registers a single free-standing face in the markfaces list of every leaf it touches,
+clipping it down from the tree root.
+
+MakeMarkFaces cannot do this job for imported mesh triangles: it descends into
+children[face->planenum & 1], which is only meaningful for a face that LIES ON the node's
+splitting plane. A triangle injected onto the headnode facelist is not on the headnode's
+plane, so that pick sends it down an arbitrary branch and it gets clipped away entirely --
+leaving it out of every leaf, which gives it an all-zero PVS and no lightmap.
+================
+*/
+void MarkFaceInLeafs(face_t *face, node_t *headnode)
+{
+    AddMarksurfaces_r(face, CopyFace(face), headnode);
+}
+
+/*
+================
 MakeMarkFaces
 
 Populates the `markfaces` vectors of all leafs

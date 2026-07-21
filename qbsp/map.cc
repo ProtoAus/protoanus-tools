@@ -1905,6 +1905,215 @@ void ProcessExternalMapEntity(mapentity_t &entity)
     entity.epairs.set("origin", "0 0 0");
 }
 
+/**
+ * Minimal Wavefront OBJ triangle reader.
+ *
+ * Positions only, fan-triangulated, UVs and normals discarded. light/model_import.cc has
+ * a near-identical reader, but it lives in the light target and qbsp cannot link against
+ * it; this is the qbsp-side copy.
+ *
+ * UVs are ignored on purpose for now: lightmap extents come from the texinfo texvecs, and
+ * per-triangle atlas UVs give absurd s/t ranges ("Bad surface extents"). Imported faces
+ * get a dominant-axis planar projection instead, exactly like a brush face with default
+ * texture alignment.
+ */
+static std::vector<std::array<qvec3d, 3>> LoadObjTriangles(const std::string &filename)
+{
+    auto file = fs::load(filename);
+
+    if (!file) {
+        FError("Couldn't load external mesh file \"{}\".\n", filename);
+    }
+
+    std::vector<qvec3d> positions;
+    std::vector<std::array<qvec3d, 3>> triangles;
+
+    std::string_view text(reinterpret_cast<const char *>(file->data()), file->size());
+    size_t pos = 0;
+
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+
+        if (eol == std::string_view::npos) {
+            eol = text.size();
+        }
+
+        std::string line(text.substr(pos, eol - pos));
+        pos = eol + 1;
+
+        std::istringstream stream(line);
+        std::string keyword;
+
+        if (!(stream >> keyword)) {
+            continue;
+        }
+
+        if (keyword == "v") {
+            qvec3d p;
+
+            if (stream >> p[0] >> p[1] >> p[2]) {
+                positions.push_back(p);
+            }
+        } else if (keyword == "f") {
+            // Face tokens are v, v/vt, v//vn or v/vt/vn - we only want the position
+            // index, so stop at the first slash. Indices are 1-based and may be negative
+            // (relative to the end).
+            std::vector<size_t> indices;
+            std::string token;
+
+            while (stream >> token) {
+                int index = std::atoi(token.substr(0, token.find('/')).c_str());
+
+                if (index < 0) {
+                    index = static_cast<int>(positions.size()) + index + 1;
+                }
+
+                if (index >= 1 && static_cast<size_t>(index) <= positions.size()) {
+                    indices.push_back(static_cast<size_t>(index) - 1);
+                }
+            }
+
+            for (size_t i = 2; i < indices.size(); ++i) {
+                triangles.push_back({positions[indices[0]], positions[indices[i - 1]], positions[indices[i]]});
+            }
+        }
+    }
+
+    if (triangles.empty()) {
+        FError("External mesh \"{}\" contains no triangles.\n", filename);
+    }
+
+    logging::print(logging::flag::STAT, "     {}: '{}': Loaded {} triangles.\n", __func__, filename, triangles.size());
+
+    return triangles;
+}
+
+void ProcessExternalMeshEntity(mapentity_t &entity)
+{
+    Q_assert(!qbsp_options.onlyents.value());
+
+    const std::string &classname = entity.epairs.get("classname");
+
+    if (Q_strcasecmp(classname, "misc_external_mesh")) {
+        return;
+    }
+
+    const std::string &file = entity.epairs.get("_external_mesh");
+
+    Q_assert(!file.empty());
+    Q_assert(entity.mapbrushes.empty()); // misc_external_mesh must be a point entity
+
+    auto triangles = LoadObjTriangles(file);
+
+    qvec3f origin;
+    entity.epairs.get_vector("origin", origin);
+
+    qvec3f angles;
+    entity.epairs.get_vector("_external_mesh_angles", angles);
+
+    if (qv::epsilonEmpty(angles, (float)QBSP_EQUAL_EPSILON)) {
+        angles[1] = entity.epairs.get_float("_external_mesh_angle");
+    }
+
+    qvec3f scale;
+    int ncomps = entity.epairs.get_vector("_external_mesh_scale", scale);
+
+    if (ncomps < 3) {
+        scale = (scale[0] == 0.0) ? qvec3f(1) : qvec3f(scale[0]);
+    }
+
+    std::string texname = entity.epairs.get("_external_mesh_texture");
+
+    if (texname.empty()) {
+        texname = "skip";
+    }
+
+    const int16_t lmshift = static_cast<int16_t>(entity.epairs.get_int("_external_mesh_lmshift"));
+
+    // Same order the external-map path and the light-side occluder loader use:
+    // scale, then rotate, then translate. The points are transformed directly rather
+    // than via ScaleMapFace/RotateMapFace/TranslateMapFace, because those only maintain
+    // planepts and texvecs -- Rotate and Translate never touch the winding, and here the
+    // winding IS the geometry. Texvecs are derived from the final plane below anyway.
+    const qmat3x3d scaleM{// column-major
+        scale[0], 0.0, 0.0, 0.0, scale[1], 0.0, 0.0, 0.0, scale[2]};
+    const qmat3x3d rotation =
+        RotateAboutZ(DEG2RAD(angles[1])) * RotateAboutY(DEG2RAD(angles[0])) * RotateAboutX(DEG2RAD(angles[2]));
+    const qvec3d translation(origin);
+
+    size_t degenerate = 0;
+
+    for (auto &tri : triangles) {
+        std::array<qvec3d, 3> pts;
+
+        for (size_t i = 0; i < 3; ++i) {
+            pts[i] = rotation * (scaleM * tri[i]) + translation;
+        }
+
+        const qvec3d edge1 = pts[1] - pts[0];
+        const qvec3d edge2 = pts[2] - pts[0];
+
+        double length;
+        const qvec3d normal = qv::normalize(qv::cross(edge1, edge2), length);
+
+        if (length < NORMAL_EPSILON) {
+            ++degenerate;
+            continue;
+        }
+
+        auto face = std::make_unique<mapface_t>();
+
+        // set_planepts computes its normal as cross(p0 - p1, p2 - p1), which is the
+        // negation of the winding normal, and add_or_find_plane then canonicalises
+        // orientation. Neither convention is worth assuming: fix the parity explicitly
+        // against the triangle's own normal so the face points the way the mesh does.
+        face->set_planepts(pts);
+
+        if (qv::dot(map.get_plane(face->planenum).get_normal(), normal) < 0) {
+            face->planenum ^= 1;
+        }
+
+        face->texname = texname;
+        face->lmshift = lmshift;
+        face->visible = true;
+        face->contents = contentflags_t::make(EWT_VISCONTENTS_SOLID);
+
+        // A dominant-axis planar projection, which is guaranteed finite and
+        // non-degenerate. FindTexinfo asserts on NaN texvecs and Lightsurf_Init silently
+        // drops a face whose texture vectors are degenerate.
+        maptexinfo_t mt{};
+        mt.miptex = FindMiptex(texname.c_str());
+
+        const mapfile::texture_axis_t axis(qplane3d{normal, qv::dot(pts[0], normal)}, !qbsp_options.oldaxis.value());
+
+        for (size_t i = 0; i < 3; ++i) {
+            mt.vecs.at(0, i) = axis.xv[i];
+            mt.vecs.at(1, i) = axis.yv[i];
+        }
+
+        mt.vecs.at(0, 3) = 0.0;
+        mt.vecs.at(1, 3) = 0.0;
+
+        face->texinfo = FindTexinfo(mt, map.get_plane(face->planenum));
+
+        // The winding is what actually becomes the BSP face; it must survive to the
+        // injection point (map.cc clears brush-side windings after brush processing,
+        // which is why these do not live on a brush).
+        face->winding = winding_t{pts[0], pts[1], pts[2]};
+
+        map.mesh_faces.push_back(std::move(face));
+    }
+
+    if (degenerate) {
+        logging::print(logging::flag::STAT, "     {}: '{}': skipped {} degenerate triangle(s).\n", __func__, file,
+            degenerate);
+    }
+
+    // The entity itself carries no geometry now; leave it as a point entity.
+    entity.epairs.set("classname", "info_null");
+    entity.epairs.set("origin", "0 0 0");
+}
+
 void ProcessAreaPortal(mapentity_t &entity)
 {
     Q_assert(!qbsp_options.onlyents.value());
@@ -2056,6 +2265,11 @@ void ProcessMapBrushes()
     // load external maps (needs to be before world extents are calculated)
     for (auto &source : map.entities) {
         ProcessExternalMapEntity(source);
+    }
+
+    // likewise for external meshes, whose triangles must be inside the world extent
+    for (auto &source : map.entities) {
+        ProcessExternalMeshEntity(source);
     }
 
     // calculate extents, if required

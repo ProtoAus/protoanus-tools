@@ -217,6 +217,20 @@ struct mapdata_t
     std::vector<maptexdata_t> miptex;
     std::vector<maptexinfo_t> mtexinfos;
 
+    /*
+     * Backing storage for triangles imported by misc_external_mesh.
+     *
+     * These are not brush sides, so they deliberately do not live in any entity's
+     * mapbrushes: a single-face mapbrush_t would be a degenerate (unclosed) brush and the
+     * brush pipeline would make a mess of it. They are injected straight into the
+     * headnode facelist instead, like _super_detail does.
+     *
+     * unique_ptr because face_t::original_side points at these for the whole compile
+     * (EmitFaceFragment reads original_side->lmshift), so the addresses must not move
+     * when the vector grows.
+     */
+    std::vector<std::unique_ptr<mapface_t>> mesh_faces;
+
     /* quick lookup for texinfo */
     std::map<maptexinfo_t, int> mtexinfo_lookup;
 
@@ -312,6 +326,7 @@ struct map_entity_t;
 void ParseEntity(const mapfile::map_entity_t &in_entity, mapentity_t &entity, texture_def_issues_t &issue_stats);
 
 void ProcessExternalMapEntity(mapentity_t &entity);
+void ProcessExternalMeshEntity(mapentity_t &entity);
 void ProcessAreaPortal(mapentity_t &entity);
 bool IsWorldBrushEntity(const mapentity_t &entity);
 bool IsNonRemoveWorldBrushEntity(const mapentity_t &entity);

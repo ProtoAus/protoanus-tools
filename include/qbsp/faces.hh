@@ -27,5 +27,6 @@ struct node_t;
 struct tree_t;
 
 void MakeMarkFaces(node_t *headnode);
+void MarkFaceInLeafs(face_t *face, node_t *headnode);
 void FixupDetailFence(tree_t &tree);
 void MakeFaces(node_t *node);
