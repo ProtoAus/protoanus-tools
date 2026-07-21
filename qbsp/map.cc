@@ -2008,6 +2008,10 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
     qvec3f origin;
     entity.epairs.get_vector("origin", origin);
 
+    // Prefer the _external_mesh_* names for symmetry with misc_external_map, but fall
+    // back to plain "angles"/"scale". Those are the keys TrenchBroom itself uses to
+    // orient and size a point entity's model preview, so honouring them is what makes
+    // the editor preview match what actually gets compiled.
     qvec3f angles;
     entity.epairs.get_vector("_external_mesh_angles", angles);
 
@@ -2015,8 +2019,16 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
         angles[1] = entity.epairs.get_float("_external_mesh_angle");
     }
 
+    if (qv::epsilonEmpty(angles, (float)QBSP_EQUAL_EPSILON)) {
+        entity.epairs.get_vector("angles", angles);
+    }
+
     qvec3f scale;
     int ncomps = entity.epairs.get_vector("_external_mesh_scale", scale);
+
+    if (ncomps < 1 || scale[0] == 0.0) {
+        ncomps = entity.epairs.get_vector("scale", scale);
+    }
 
     if (ncomps < 3) {
         scale = (scale[0] == 0.0) ? qvec3f(1) : qvec3f(scale[0]);
@@ -2119,6 +2131,8 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
     entity.epairs.remove("_external_mesh_scale");
     entity.epairs.remove("_external_mesh_texture");
     entity.epairs.remove("_external_mesh_lmshift");
+    entity.epairs.remove("angles");
+    entity.epairs.remove("scale");
 
     entity.epairs.set("classname", "info_null");
     entity.epairs.set("origin", "0 0 0");
