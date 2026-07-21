@@ -399,6 +399,12 @@ light_settings::light_settings()
           "bake per-vertex omnidirectional lighting for placed IQM prop meshes (one record per placement) "
           "into the RGBPROPLIGHT BSPX lump, so an engine can light a prop's sunlit top and shadowed underside "
           "differently. Uses the same classnames as -propshadowclasses (plus the _light_mesh entity)."},
+      sunvis{this, "sunvis", false, &experimental_group,
+          "write a SUNVIS BSPX lump: one byte per luxel giving how much of the sun that luxel can see "
+          "(0 = fully occluded by world geometry, 255 = fully lit), parallel to the lightmap. Lets an engine "
+          "scale a DYNAMIC sun shadow by the baked sun visibility, so a dynamic shadow falling inside an "
+          "already-baked shadow stops darkening it a second time (the Source 2 / CS2 'direct is dynamic, "
+          "indirect is baked' blend, without re-authoring the bake)."},
 
       dirtdebug{this, {"dirtdebug", "debugdirt"},
           [&](const std::string &, parser_base_t &, source) {

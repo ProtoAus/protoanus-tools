@@ -1141,6 +1141,9 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
 
     // lightmap data storage
     std::vector<uint8_t> filebase, lit_filebase, lux_filebase, hdr_filebase;
+    // protoanus-tools (SUNVIS): filled by the gather pass below, transferred after the bspx
+    // erases further down (erase-then-transfer, like RGBLIGHTING/LIGHTINGDIR).
+    std::vector<uint8_t> sunvis_filebase;
 
     if (light_options.litonly.value()) {
 
@@ -1295,6 +1298,71 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
                     lit_filebase, lux_filebase, hdr_filebase, intermediate_data[i]);
             }
         });
+
+        // protoanus-tools (SUNVIS): one byte per luxel = how much of the sun that luxel sees.
+        //
+        // Gathered in its OWN pass rather than inside SaveLightmapSurface: lightofs is only
+        // assigned in the sizing pass above, and threading another buffer through that function
+        // would mean touching its signature at five call sites for no benefit.
+        //
+        // Written at the PRIMARY (decoupled, if present) grid and for style 0 ONLY. Sun
+        // visibility is a property of the geometry, not of a lightstyle, so the per-style stride
+        // that lightofs reserves is deliberately left as padding — the engine indexes this
+        // exactly like the first style block of the lightmap.
+        if (light_options.sunvis.value()) {
+            sunvis_filebase.resize(lightmap_size, 255); // default fully-lit: fail safe to today's behaviour
+
+            const int sv_extra = light_options.extra.value();
+
+            logging::parallel_for(static_cast<size_t>(0), bsp->dfaces.size(), [&](size_t i) {
+                auto &surf = LightSurfaces()[i];
+                if (surf.samples.empty() || surf.sunvis_total.empty())
+                    return;
+                const int lightofs = intermediate_data[i].lightofs;
+                if (lightofs < 0)
+                    return;
+
+                const int aw = surf.extents.width();
+                const int ah = surf.extents.height();
+
+                for (int t = 0; t < ah; t++) {
+                    for (int s = 0; s < aw; s++) {
+                        // Box-average the -extra oversampled block back down to one output luxel,
+                        // SKIPPING occluded samples (points that landed inside solid geometry).
+                        // Occluded samples never get a ray pushed, so counting them would read as
+                        // "fully shadowed" and paint a dark halo along every face edge — which is
+                        // what the lightmap path uses FloodFillTransparent to avoid.
+                        float hit = 0.0f, tot = 0.0f;
+                        for (int dt = 0; dt < sv_extra; dt++) {
+                            for (int ds = 0; ds < sv_extra; ds++) {
+                                const size_t oi = (size_t)(t * sv_extra + dt) * surf.width + (s * sv_extra + ds);
+                                if (oi >= surf.samples.size() || surf.samples[oi].occluded)
+                                    continue;
+                                hit += surf.sunvis_hit[oi];
+                                tot += surf.sunvis_total[oi];
+                            }
+                        }
+
+                        // tot == 0 means no sun was ever tested here (map has no sun, or every
+                        // sample in this block was occluded). Fail SAFE to fully lit, so the
+                        // engine's dynamic shadow keeps behaving exactly as it does today.
+                        float v = (tot > 0.0f) ? (hit / tot) : 1.0f;
+                        int b = (int)(v * 255.0f + 0.5f);
+                        sunvis_filebase[lightofs + (size_t)t * aw + s] =
+                            (uint8_t)((b < 0) ? 0 : ((b > 255) ? 255 : b));
+                    }
+                }
+            });
+
+            // Trim/extend to the canonical luxel count the engine will derive. The 255 fill is
+            // load-bearing, not decoration: lightsamples() can exceed the space GetFileSpace
+            // allocated, and a plain resize() zero-fills the growth — which for SUNVIS means
+            // "fully shadowed" and would silently kill dynamic shadows on those luxels. (The
+            // lit/lux buffers get away with a bare resize because zero just means black there.)
+            sunvis_filebase.resize(bsp->lightsamples(), 255);
+            // NOTE: transferred further down, AFTER the bspx erases — doing it here would have the
+            // erase("SUNVIS") delete the lump we just wrote.
+        }
     }
 
     logging::print("Lighting Completed.\n\n");
@@ -1317,6 +1385,9 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
     bspdata->bspx.entries.erase("RGBLIGHTING");
     bspdata->bspx.entries.erase("LIGHTINGDIR");
     bspdata->bspx.entries.erase("LIGHTING_E5BGR9");
+    // protoanus-tools: same hygiene for SUNVIS — a relight WITHOUT -sunvis must not leave a stale
+    // lump behind, or the engine would keep scaling dynamic shadows by a previous compile's data.
+    bspdata->bspx.entries.erase("SUNVIS");
 
     // lit/lux files (or their BSPX equivalents)
     if (light_options.write_litfile & lightfile_t::lithdr) {
@@ -1347,5 +1418,9 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
     if (light_options.write_litfile & lightfile_t::bspxhdr) {
         hdr_filebase.resize(bsp->lightsamples() * 4);
         bspdata->bspx.transfer("LIGHTING_E5BGR9", hdr_filebase);
+    }
+    if (!sunvis_filebase.empty()) {
+        logging::print("wrote SUNVIS: {} luxel(s)\n", sunvis_filebase.size());
+        bspdata->bspx.transfer("SUNVIS", sunvis_filebase);
     }
 }

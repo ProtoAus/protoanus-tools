@@ -431,6 +431,12 @@ static void CalcPoints(
     size_t num_points = surf->width * surf->height;
     surf->samples.resize(num_points);
 
+    /* protoanus-tools (SUNVIS): parallel per-luxel sun-visibility accumulators */
+    if (light_options.sunvis.value()) {
+        surf->sunvis_hit.assign(num_points, 0.0f);
+        surf->sunvis_total.assign(num_points, 0.0f);
+    }
+
     const auto points = Face_Points(bsp, face);
     const auto edgeplanes = MakeInwardFacingEdgePlanes(points);
 
@@ -1386,6 +1392,18 @@ static void LightFace_Sky(const mbsp_t *bsp, const sun_t *sun, lightsurf_t *ligh
     // FIXME: Much of this is copied/pasted from LightFace_Entity, should probably be merged
     qvec3f incoming = qv::normalize(sun->sunvec);
 
+    // protoanus-tools (SUNVIS): every positive sun contributes to the DENOMINATOR for every luxel
+    // on this face, and this is deliberately before both early-outs below. A face turned away from
+    // the sun genuinely receives none of it, so it must record zero visibility — recording "no data"
+    // instead would make the engine treat it as fully sunlit and let a dynamic shadow darken a
+    // surface the sun never reached. Negative suns (PostProcessLightFace) are excluded: they
+    // subtract light and have no meaningful visibility.
+    const bool sunvis_track = (!lightsurf->sunvis_total.empty()) && sun->sunlight > 0;
+    if (sunvis_track) {
+        for (auto &tot : lightsurf->sunvis_total)
+            tot += sun->sunlight;
+    }
+
     /* Don't bother if surface facing away from sun */
     const float dp = qv::dot(incoming, plane.normal);
     if (dp < -LIGHT_ANGLE_EPSILON && !lightsurf->curved && !lightsurf->twosided) {
@@ -1466,6 +1484,14 @@ static void LightFace_Sky(const mbsp_t *bsp, const sun_t *sun, lightsurf_t *ligh
 
         const ray_io &ray = rs.getRay(j);
         const int i = ray.index;
+
+        // protoanus-tools (SUNVIS): this ray reached actual sky, so this luxel sees this sun.
+        // Everything that `continue`d above (blocked by world geometry, wrong sun texture) and
+        // every luxel that never got a ray pushed (occluded sample, or culled by the brightness
+        // gate) correctly leaves the numerator alone, and so reads as shadowed.
+        if (sunvis_track) {
+            lightsurf->sunvis_hit[i] += sun->sunlight;
+        }
 
         // check if we hit a dynamic shadow caster
         int desired_style = sun->style;
