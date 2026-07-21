@@ -1354,12 +1354,18 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
                 }
             });
 
-            // Trim/extend to the canonical luxel count the engine will derive. The 255 fill is
-            // load-bearing, not decoration: lightsamples() can exceed the space GetFileSpace
-            // allocated, and a plain resize() zero-fills the growth — which for SUNVIS means
-            // "fully shadowed" and would silently kill dynamic shadows on those luxels. (The
-            // lit/lux buffers get away with a bare resize because zero just means black there.)
-            sunvis_filebase.resize(bsp->lightsamples(), 255);
+            // Deliberately NOT resized to bsp->lightsamples() here. That is the trap: lightsamples()
+            // reads bsp->dlightdata, which is not assigned from filebase until further down (see
+            // "bsp->dlightdata = std::move(filebase)"). Up here it still holds whatever the INPUT bsp
+            // was carrying — and on a normal qbsp->vis->light run that is empty, so the resize would
+            // silently truncate this buffer to zero and the !empty() guard at the transfer would drop
+            // the lump without a word. It only appeared to work when relighting an already-lit bsp.
+            //
+            // lightmap_size is the correct canonical count anyway: it is the running total the
+            // lightofs values above were allocated out of, and filebase is resized to exactly it,
+            // so once dlightdata is assigned lightsamples() == lightmap_size for this (non-RGB) game.
+            // The buffer is already that size from the resize at the top of this block.
+            //
             // NOTE: transferred further down, AFTER the bspx erases — doing it here would have the
             // erase("SUNVIS") delete the lump we just wrote.
         }
