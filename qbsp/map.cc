@@ -2109,7 +2109,17 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
             degenerate);
     }
 
-    // The entity itself carries no geometry now; leave it as a point entity.
+    // The triangles are baked into the world now, so the entity has nothing left to do.
+    // Drop the import keys rather than leaving them in the shipped BSP: _external_mesh
+    // holds the mesh's path on the BUILD machine, which is both a pointless leak into
+    // the entity lump and long enough to trip qbsp's own >=127 char key warning.
+    entity.epairs.remove("_external_mesh");
+    entity.epairs.remove("_external_mesh_angles");
+    entity.epairs.remove("_external_mesh_angle");
+    entity.epairs.remove("_external_mesh_scale");
+    entity.epairs.remove("_external_mesh_texture");
+    entity.epairs.remove("_external_mesh_lmshift");
+
     entity.epairs.set("classname", "info_null");
     entity.epairs.set("origin", "0 0 0");
 }
