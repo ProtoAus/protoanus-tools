@@ -2136,7 +2136,13 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
         std::array<qvec2d, 3> uv = tri.uv;
 
         for (size_t i = 0; i < 3; ++i) {
-            pts[i] = rotation * (scaleM * tri.pos[i]) + translation;
+            // .obj is Y-up by convention (Blender's default export, and what TrenchBroom's
+            // model preview assumes); Quake is Z-up. Convert obj (x,y,z) -> world (z,x,y)
+            // BEFORE scale/rotate/translate so those act in world axes and the baked
+            // geometry stands the same way as the editor preview. A pure axis rotation
+            // (det +1) -- winding, normals and UVs are untouched.
+            const qvec3d yup{tri.pos[i][2], tri.pos[i][0], tri.pos[i][1]};
+            pts[i] = rotation * (scaleM * yup) + translation;
         }
 
         // Flip = reverse the winding. That negates the face normal (so it faces the other
