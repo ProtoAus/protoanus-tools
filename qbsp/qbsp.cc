@@ -1323,7 +1323,12 @@ static void ProcessEntity(mapentity_t &entity, hull_index_t hullnum)
 
             MarkFaceInLeafs(f.get(), tree.headnode);
 
-            tree.headnode->get_nodedata()->facelist.push_back(std::move(f));
+            // Emit the face under the deepest node that contains all its leaves, not the
+            // root. The non-cached renderer draws a node's surfaces mid-walk, so a
+            // root-node face draws before its leaves are marked visible and pops as the
+            // camera moves; its LCA node draws at the right time.
+            node_t *drawnode = FindFaceNode(f.get(), tree.headnode);
+            drawnode->get_nodedata()->facelist.push_back(std::move(f));
         }
     }
     FixupDetailFence(tree);

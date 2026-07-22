@@ -333,6 +333,57 @@ void MarkFaceInLeafs(face_t *face, node_t *headnode)
 
 /*
 ================
+FindFaceNode
+
+Returns the deepest node whose subtree contains every leaf a free-standing face touches
+(the LCA of the face's leaves).
+
+Imported mesh triangles are injected onto the ROOT node's facelist, but the non-cached
+world renderer draws a node's surfaces mid-walk -- after its front subtree, before its
+back -- so a root-node face draws before most leaves are marked visible and pops in and
+out as the camera moves. Emitting the face under its leaves' LCA instead makes it draw at
+the right time: for a triangle inside a single leaf the camera must be on that leaf's side
+of the parent-node plane to see the face at all, so the leaf is always the front child and
+is visited before the node draws.
+================
+*/
+node_t *FindFaceNode(face_t *face, node_t *headnode)
+{
+    node_t *node = headnode;
+    auto copy = CopyFace(face);
+
+    for (;;) {
+        auto *nodedata = node->get_nodedata();
+        if (!nodedata) {
+            return node; // reached a leaf directly (single-node tree); nothing better
+        }
+
+        auto [front, back] = SplitFace(std::move(copy), nodedata->get_plane());
+
+        if (front && back) {
+            return node; // the face straddles this plane -> this node is the LCA
+        }
+
+        node_t *child;
+        if (front) {
+            child = nodedata->children[0];
+            copy = std::move(front);
+        } else if (back) {
+            child = nodedata->children[1];
+            copy = std::move(back);
+        } else {
+            return node; // face vanished on the split; keep it here rather than lose it
+        }
+
+        if (child->get_leafdata()) {
+            return node; // the face lives entirely in one leaf -> assign to its parent
+        }
+        node = child;
+    }
+}
+
+/*
+================
 MakeMarkFaces
 
 Populates the `markfaces` vectors of all leafs
