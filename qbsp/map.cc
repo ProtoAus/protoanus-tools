@@ -20,6 +20,7 @@
     See file, 'COPYING', for details.
 */
 
+#include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <cstring>
@@ -1905,19 +1906,26 @@ void ProcessExternalMapEntity(mapentity_t &entity)
     entity.epairs.set("origin", "0 0 0");
 }
 
+// One imported triangle: three positions, and the three matching texcoords if the .obj
+// carried any. has_uv drives the choice between reproducing the mesh's real UVs and
+// falling back to a planar projection.
+struct obj_triangle_t
+{
+    std::array<qvec3d, 3> pos;
+    std::array<qvec2d, 3> uv{};
+    bool has_uv = false;
+};
+
 /**
  * Minimal Wavefront OBJ triangle reader.
  *
- * Positions only, fan-triangulated, UVs and normals discarded. light/model_import.cc has
- * a near-identical reader, but it lives in the light target and qbsp cannot link against
- * it; this is the qbsp-side copy.
- *
- * UVs are ignored on purpose for now: lightmap extents come from the texinfo texvecs, and
- * per-triangle atlas UVs give absurd s/t ranges ("Bad surface extents"). Imported faces
- * get a dominant-axis planar projection instead, exactly like a brush face with default
- * texture alignment.
+ * Reads positions (v) and texture coordinates (vt), fan-triangulates faces, and pairs each
+ * emitted position with its vt if the face token supplied one (v/vt or v/vt/vn). Vertex
+ * normals (vn) are ignored -- the face normal is recomputed from the winding. light/
+ * model_import.cc has a near-identical position-only reader, but it lives in the light
+ * target and qbsp cannot link against it; this is the qbsp-side copy.
  */
-static std::vector<std::array<qvec3d, 3>> LoadObjTriangles(const std::string &filename)
+static std::vector<obj_triangle_t> LoadObjTriangles(const std::string &filename)
 {
     auto file = fs::load(filename);
 
@@ -1926,10 +1934,18 @@ static std::vector<std::array<qvec3d, 3>> LoadObjTriangles(const std::string &fi
     }
 
     std::vector<qvec3d> positions;
-    std::vector<std::array<qvec3d, 3>> triangles;
+    std::vector<qvec2d> texcoords;
+    std::vector<obj_triangle_t> triangles;
 
     std::string_view text(reinterpret_cast<const char *>(file->data()), file->size());
     size_t pos = 0;
+
+    // a single corner of a face: position index plus optional texcoord index (0 = none)
+    struct corner_t
+    {
+        size_t v;
+        size_t vt; // 1-based into texcoords, 0 = no texcoord
+    };
 
     while (pos < text.size()) {
         size_t eol = text.find('\n', pos);
@@ -1954,27 +1970,57 @@ static std::vector<std::array<qvec3d, 3>> LoadObjTriangles(const std::string &fi
             if (stream >> p[0] >> p[1] >> p[2]) {
                 positions.push_back(p);
             }
+        } else if (keyword == "vt") {
+            qvec2d uv;
+
+            if (stream >> uv[0] >> uv[1]) {
+                texcoords.push_back(uv);
+            }
         } else if (keyword == "f") {
-            // Face tokens are v, v/vt, v//vn or v/vt/vn - we only want the position
-            // index, so stop at the first slash. Indices are 1-based and may be negative
-            // (relative to the end).
-            std::vector<size_t> indices;
+            // Face tokens are v, v/vt, v//vn or v/vt/vn. Indices are 1-based and may be
+            // negative (relative to the end of the list so far).
+            std::vector<corner_t> corners;
             std::string token;
 
-            while (stream >> token) {
-                int index = std::atoi(token.substr(0, token.find('/')).c_str());
-
+            const auto resolve = [](int index, size_t count) -> size_t {
                 if (index < 0) {
-                    index = static_cast<int>(positions.size()) + index + 1;
+                    index = static_cast<int>(count) + index + 1;
+                }
+                return (index >= 1 && static_cast<size_t>(index) <= count) ? static_cast<size_t>(index) : 0;
+            };
+
+            while (stream >> token) {
+                const size_t slash = token.find('/');
+                const size_t v = resolve(std::atoi(token.substr(0, slash).c_str()), positions.size());
+
+                size_t vt = 0;
+                if (slash != std::string::npos) {
+                    const size_t slash2 = token.find('/', slash + 1);
+                    // v/vt or v/vt/vn -> a texcoord between the slashes; v//vn -> none
+                    if (slash2 != slash + 1) {
+                        const std::string vt_str = token.substr(slash + 1, slash2 - (slash + 1));
+                        vt = resolve(std::atoi(vt_str.c_str()), texcoords.size());
+                    }
                 }
 
-                if (index >= 1 && static_cast<size_t>(index) <= positions.size()) {
-                    indices.push_back(static_cast<size_t>(index) - 1);
+                if (v) {
+                    corners.push_back({v - 1, vt});
                 }
             }
 
-            for (size_t i = 2; i < indices.size(); ++i) {
-                triangles.push_back({positions[indices[0]], positions[indices[i - 1]], positions[indices[i]]});
+            for (size_t i = 2; i < corners.size(); ++i) {
+                const corner_t fan[3] = {corners[0], corners[i - 1], corners[i]};
+                obj_triangle_t t;
+                t.has_uv = true;
+                for (size_t k = 0; k < 3; ++k) {
+                    t.pos[k] = positions[fan[k].v];
+                    if (fan[k].vt) {
+                        t.uv[k] = texcoords[fan[k].vt - 1];
+                    } else {
+                        t.has_uv = false;
+                    }
+                }
+                triangles.push_back(t);
             }
         }
     }
@@ -1983,7 +2029,9 @@ static std::vector<std::array<qvec3d, 3>> LoadObjTriangles(const std::string &fi
         FError("External mesh \"{}\" contains no triangles.\n", filename);
     }
 
-    logging::print(logging::flag::STAT, "     {}: '{}': Loaded {} triangles.\n", __func__, filename, triangles.size());
+    const size_t uv_tris = std::count_if(triangles.begin(), triangles.end(), [](const auto &t) { return t.has_uv; });
+    logging::print(logging::flag::STAT, "     {}: '{}': Loaded {} triangles ({} with texcoords).\n", __func__,
+        filename, triangles.size(), uv_tris);
 
     return triangles;
 }
@@ -2042,6 +2090,33 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
 
     const int16_t lmshift = static_cast<int16_t>(entity.epairs.get_int("_external_mesh_lmshift"));
 
+    // Flip every face's facing. Single-sided world faces render only from their normal
+    // side, so a mesh authored with inward winding imports "inside out" (you see the far
+    // wall through the near one). This reverses the whole mesh in one go. A Mobius strip
+    // is non-orientable and cannot be made consistently solid by any flip.
+    const bool flip = entity.epairs.get_int("_external_mesh_flip") != 0;
+
+    // Texture scale for the PLANAR fallback only (meshes with no UVs). Smaller = the
+    // texture tiles more densely; at 1.0 one tile spans the full texture size in world
+    // units. Meshes that carry their own UVs ignore this -- their unwrap sets the scale.
+    float texscale = entity.epairs.get_float("_external_mesh_texture_scale");
+    if (texscale == 0.0f) {
+        texscale = 1.0f;
+    }
+
+    // Real UVs are stored in TEXELS (s = u * width), so the texture's pixel size is needed
+    // to turn the .obj's 0..1 texcoords into texinfo vectors. load_image_meta is the same
+    // helper qbsp uses everywhere; unlike a bare load_texture_meta it falls back to
+    // decoding the real image when a loose PNG reports no dimensions in its metadata. 0
+    // means the image was not found, in which case every face falls back to the planar
+    // projection.
+    uint32_t texwidth = 0, texheight = 0;
+    if (const auto &meta = map.load_image_meta(texname); meta) {
+        texwidth = meta->width;
+        texheight = meta->height;
+    }
+    const bool can_uv_map = texwidth > 0 && texheight > 0;
+
     // Same order the external-map path and the light-side occluder loader use:
     // scale, then rotate, then translate. The points are transformed directly rather
     // than via ScaleMapFace/RotateMapFace/TranslateMapFace, because those only maintain
@@ -2053,13 +2128,22 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
         RotateAboutZ(DEG2RAD(angles[1])) * RotateAboutY(DEG2RAD(angles[0])) * RotateAboutX(DEG2RAD(angles[2]));
     const qvec3d translation(origin);
 
+    const int miptex = FindMiptex(texname.c_str());
     size_t degenerate = 0;
 
     for (auto &tri : triangles) {
         std::array<qvec3d, 3> pts;
+        std::array<qvec2d, 3> uv = tri.uv;
 
         for (size_t i = 0; i < 3; ++i) {
-            pts[i] = rotation * (scaleM * tri[i]) + translation;
+            pts[i] = rotation * (scaleM * tri.pos[i]) + translation;
+        }
+
+        // Flip = reverse the winding. That negates the face normal (so it faces the other
+        // way) and keeps the winding, plane and texcoords consistent with each other.
+        if (flip) {
+            std::swap(pts[1], pts[2]);
+            std::swap(uv[1], uv[2]);
         }
 
         const qvec3d edge1 = pts[1] - pts[0];
@@ -2090,21 +2174,60 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
         face->visible = true;
         face->contents = contentflags_t::make(EWT_VISCONTENTS_SOLID);
 
-        // A dominant-axis planar projection, which is guaranteed finite and
-        // non-degenerate. FindTexinfo asserts on NaN texvecs and Lightsurf_Init silently
-        // drops a face whose texture vectors are degenerate.
+        // FindTexinfo asserts on NaN texvecs and Lightsurf_Init silently drops a face
+        // whose texture vectors are degenerate, so both branches below must produce
+        // finite, non-parallel s/t axes.
         maptexinfo_t mt{};
-        mt.miptex = FindMiptex(texname.c_str());
+        mt.miptex = miptex;
 
-        const mapfile::texture_axis_t axis(qplane3d{normal, qv::dot(pts[0], normal)}, !qbsp_options.oldaxis.value());
+        // The .obj's own UVs describe a zero-area triangle in texture space (a seam vertex,
+        // or a face the artist left unmapped) exactly when the mapping cannot be inverted;
+        // detect that up front so such faces take the planar path instead of emitting a
+        // rank-deficient texinfo.
+        const bool uv_usable = tri.has_uv && can_uv_map &&
+                               std::fabs((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) -
+                                         (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])) > 1e-9;
 
-        for (size_t i = 0; i < 3; ++i) {
-            mt.vecs.at(0, i) = axis.xv[i];
-            mt.vecs.at(1, i) = axis.yv[i];
+        if (uv_usable) {
+            // Reproduce the mesh's real UVs. A texinfo maps world position P to texels via
+            // s = P.S + S.w (and t likewise); we need the affine s and t that hit the given
+            // texel coords at the three world verts. The unique in-plane solution is the
+            // gradient  grad f = [(f1-f0)(e2 x N) + (f2-f0)(N x e1)] / (N . (e1 x e2)),
+            // which needs no matrix inverse and lands each vert exactly on its UV.
+            //
+            // v is flipped (1 - v): .obj / most DCC tools put texcoord origin bottom-left,
+            // while the engine samples top-left.
+            const double sarr[3] = {uv[0][0] * texwidth, uv[1][0] * texwidth, uv[2][0] * texwidth};
+            const double tarr[3] = {
+                (1.0 - uv[0][1]) * texheight, (1.0 - uv[1][1]) * texheight, (1.0 - uv[2][1]) * texheight};
+
+            const qvec3d e2xN = qv::cross(edge2, normal);
+            const qvec3d Nxe1 = qv::cross(normal, edge1);
+            const double denom = qv::dot(normal, qv::cross(edge1, edge2));
+
+            const qvec3d sAxis = (e2xN * (sarr[1] - sarr[0]) + Nxe1 * (sarr[2] - sarr[0])) / denom;
+            const qvec3d tAxis = (e2xN * (tarr[1] - tarr[0]) + Nxe1 * (tarr[2] - tarr[0])) / denom;
+
+            for (size_t i = 0; i < 3; ++i) {
+                mt.vecs.at(0, i) = sAxis[i];
+                mt.vecs.at(1, i) = tAxis[i];
+            }
+            mt.vecs.at(0, 3) = sarr[0] - qv::dot(pts[0], sAxis);
+            mt.vecs.at(1, 3) = tarr[0] - qv::dot(pts[0], tAxis);
+        } else {
+            // No usable UVs: a dominant-axis planar projection, guaranteed finite and
+            // non-degenerate, scaled by _external_mesh_texture_scale (axis / scale means a
+            // smaller scale tiles the texture more densely).
+            const mapfile::texture_axis_t axis(
+                qplane3d{normal, qv::dot(pts[0], normal)}, !qbsp_options.oldaxis.value());
+
+            for (size_t i = 0; i < 3; ++i) {
+                mt.vecs.at(0, i) = axis.xv[i] / texscale;
+                mt.vecs.at(1, i) = axis.yv[i] / texscale;
+            }
+            mt.vecs.at(0, 3) = 0.0;
+            mt.vecs.at(1, 3) = 0.0;
         }
-
-        mt.vecs.at(0, 3) = 0.0;
-        mt.vecs.at(1, 3) = 0.0;
 
         face->texinfo = FindTexinfo(mt, map.get_plane(face->planenum));
 
@@ -2130,7 +2253,9 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
     entity.epairs.remove("_external_mesh_angle");
     entity.epairs.remove("_external_mesh_scale");
     entity.epairs.remove("_external_mesh_texture");
+    entity.epairs.remove("_external_mesh_texture_scale");
     entity.epairs.remove("_external_mesh_lmshift");
+    entity.epairs.remove("_external_mesh_flip");
     entity.epairs.remove("angles");
     entity.epairs.remove("scale");
 
