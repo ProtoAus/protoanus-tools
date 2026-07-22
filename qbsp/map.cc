@@ -2188,6 +2188,7 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
                                std::fabs((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) -
                                          (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])) > 1e-9;
 
+        bool used_uv = false;
         if (uv_usable) {
             // Reproduce the mesh's real UVs. A texinfo maps world position P to texels via
             // s = P.S + S.w (and t likewise); we need the affine s and t that hit the given
@@ -2207,17 +2208,47 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
 
             const qvec3d sAxis = (e2xN * (sarr[1] - sarr[0]) + Nxe1 * (sarr[2] - sarr[0])) / denom;
             const qvec3d tAxis = (e2xN * (tarr[1] - tarr[0]) + Nxe1 * (tarr[2] - tarr[0])) / denom;
+            const double sOfs = sarr[0] - qv::dot(pts[0], sAxis);
+            const double tOfs = tarr[0] - qv::dot(pts[0], tAxis);
 
+            // Reject a UV mapping that would blow up the lightmap. A sliver triangle -- a
+            // near-degenerate world triangle spanning a normal UV range -- makes the
+            // world->texel gradient (the texvec) explode; classic lightmapping lays luxels
+            // in texel space, so the face busts the 256-luxel surface limit ("Bad surface
+            // extents"). The texvec MAGNITUDE (texels per world unit) is the reliable
+            // signal: checking the extent over just the three verts misses it, because
+            // TJunc later inserts vertices on the sliver's long edge and those, times a
+            // huge texvec, are what actually overflow. Meshes (teapot spouts/caps, real
+            // props) routinely contain such slivers, so fall those faces back to the
+            // bounded planar projection instead. 1024 texels/unit = the whole texture in
+            // one unit, far denser than any real mapping, so no legitimate face is caught.
+            const double density = std::max(qv::length(sAxis), qv::length(tAxis));
+
+            double smin = 1e30, smax = -1e30, tmin = 1e30, tmax = -1e30;
             for (size_t i = 0; i < 3; ++i) {
-                mt.vecs.at(0, i) = sAxis[i];
-                mt.vecs.at(1, i) = tAxis[i];
+                const double s = qv::dot(pts[i], sAxis) + sOfs;
+                const double t = qv::dot(pts[i], tAxis) + tOfs;
+                smin = std::min(smin, s); smax = std::max(smax, s);
+                tmin = std::min(tmin, t); tmax = std::max(tmax, t);
             }
-            mt.vecs.at(0, 3) = sarr[0] - qv::dot(pts[0], sAxis);
-            mt.vecs.at(1, 3) = tarr[0] - qv::dot(pts[0], tAxis);
-        } else {
-            // No usable UVs: a dominant-axis planar projection, guaranteed finite and
-            // non-degenerate, scaled by _external_mesh_texture_scale (axis / scale means a
-            // smaller scale tiles the texture more densely).
+            const double luxels = std::max(smax - smin, tmax - tmin) / double(16 << lmshift);
+
+            if (luxels <= 200.0 && density <= 1024.0) {
+                for (size_t i = 0; i < 3; ++i) {
+                    mt.vecs.at(0, i) = sAxis[i];
+                    mt.vecs.at(1, i) = tAxis[i];
+                }
+                mt.vecs.at(0, 3) = sOfs;
+                mt.vecs.at(1, 3) = tOfs;
+                used_uv = true;
+            }
+        }
+
+        if (!used_uv) {
+            // No usable UVs (or the UV mapping would blow the lightmap): a dominant-axis
+            // planar projection, guaranteed finite, non-degenerate and bounded, scaled by
+            // _external_mesh_texture_scale (axis / scale means a smaller scale tiles the
+            // texture more densely).
             const mapfile::texture_axis_t axis(
                 qplane3d{normal, qv::dot(pts[0], normal)}, !qbsp_options.oldaxis.value());
 
