@@ -2234,7 +2234,14 @@ void ProcessExternalMeshEntity(mapentity_t &entity)
         // The winding is what actually becomes the BSP face; it must survive to the
         // injection point (map.cc clears brush-side windings after brush processing,
         // which is why these do not live on a brush).
-        face->winding = winding_t{pts[0], pts[1], pts[2]};
+        //
+        // Wind it p0, p2, p1 -- REVERSED from the triangle's own order. The plane still
+        // faces outward (front = N, so the face lights from the outside), but qbsp/the
+        // engine expect a face's winding to run CW as seen from its front, the same as
+        // every brush face: winding normal OPPOSING the front. Emitting p0,p1,p2 (winding
+        // normal == N == front) is the opposite convention and the engine back-face-culls
+        // it, so the face lights correctly yet renders inside-out.
+        face->winding = winding_t{pts[0], pts[2], pts[1]};
 
         map.mesh_faces.push_back(std::move(face));
     }
