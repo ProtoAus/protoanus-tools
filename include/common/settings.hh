@@ -69,6 +69,13 @@ struct quit_after_error_exception : public std::exception
 enum class source
 {
     DEFAULT,
+    // this fork ships different defaults from upstream ericw-tools. Those are applied as a
+    // distinct source rather than by editing the constructor literals, for two reasons:
+    // the upstream value stays visible in the source, and print_summary() -- which filters
+    // on is_changed(), i.e. _source != DEFAULT -- then LISTS them on every run. Editing the
+    // literals instead would produce logs byte-identical to upstream's while the output BSP
+    // differed. Ranked above DEFAULT and below GAME_TARGET so a game target still wins.
+    FORK_DEFAULT,
     GAME_TARGET,
     // implied by another setting.
     IMPLIED,
@@ -684,6 +691,13 @@ public:
     setting_scalar tex_saturation_boost;
     setting_string logfile;
     setting_bool logappend;
+    // Suppress this fork's changed defaults and compile exactly like upstream ericw-tools.
+    // Deliberately a real option rather than a list of individual -noX tokens: those are
+    // parsed as source::COMMANDLINE, which outranks source::MAP, so pinning e.g. "-bounce 0"
+    // would also stomp a map's own "_bounce" worldspawn key. This just skips the
+    // FORK_DEFAULT blocks, leaving every setting at its upstream value and source, so map
+    // keys still apply normally. The test suite relies on that distinction.
+    setting_bool upstreamdefaults;
 
     common_settings();
 

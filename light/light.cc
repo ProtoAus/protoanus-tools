@@ -292,7 +292,11 @@ light_settings::light_settings()
       write_normals{this, "wrnormals", false, &output_group, "output normals, tangents and bitangents in a BSPX lump"},
       novanilla{this, "novanilla", false, &experimental_group, "implies -bspxlit; don't write vanilla lighting"},
       gate{this, "gate", LIGHT_EQUAL_EPSILON, &performance_group, "cutoff lights at this brightness level"},
-      sunsamples{this, "sunsamples", 64, 8, 2048, &performance_group, "set samples for _sunlight2, default 64"},
+      sunsamples{this, "sunsamples", 64, 1, 2048, &performance_group,
+          "samples for the _sunlight2 sky dome AND the _sunlight penumbra (_sunlight_penumbra). Default 64. "
+          "Brightness is preserved at any count (light is divided by the sample count), so lower = faster + "
+          "noisier, meant to be paired with -denoise. The sky dome keeps a built-in floor of ~5 suns; this "
+          "mainly lowers the sun penumbra rays (down to 1 = a hard sun shadow)."},
       arghradcompat{this, "arghradcompat", false, &output_group, "enable compatibility for Arghrad-specific keys"},
       nolighting{this, "nolighting", false, &output_group, "don't output main world lighting (Q2RTX)"},
       debugface{this, "debugface", std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(),
@@ -341,24 +345,20 @@ light_settings::light_settings()
               return true;
           },
           &experimental_group, "write .lux file"},
-      bspxlux{this, "bspxlux",
-          [&](const std::string &, parser_base_t &, source) {
-              write_luxfile |= luxfile_t::bspx;
-              return true;
-          },
-          &experimental_group, "writes lux data into the bsp itself"},
+      bspxlux{this, "bspxlux", false, &experimental_group,
+          "writes lux data into the bsp itself (-nobspxlux to disable)"},
       bspxonly{this, "bspxonly",
           [&](const std::string &, parser_base_t &, source src) {
               write_litfile |= lightfile_t::bspx;
-              write_luxfile |= luxfile_t::bspx;
+              bspxlux.set_value(true, src);
               novanilla.set_value(true, src);
               return true;
           },
           &experimental_group, "writes both rgb and directions data *only* into the bsp itself"},
       bspx{this, "bspx",
-          [&](const std::string &, parser_base_t &, source) {
+          [&](const std::string &, parser_base_t &, source src) {
               write_litfile |= lightfile_t::bspx;
-              write_luxfile |= luxfile_t::bspx;
+              bspxlux.set_value(true, src);
               return true;
           },
           &experimental_group, "writes both rgb and directions data into the bsp itself"},
@@ -368,12 +368,8 @@ light_settings::light_settings()
               return true;
           },
           &experimental_group, "write .lit file with e5bgr9 data"},
-      bspxhdr{this, "bspxhdr",
-          [&](const std::string &, parser_base_t &, source) {
-              write_litfile |= lightfile_t::bspxhdr;
-              return true;
-          },
-          &experimental_group, "writes e5bgr9 data into the bsp itself"},
+      bspxhdr{this, "bspxhdr", false, &experimental_group,
+          "writes e5bgr9 data into the bsp itself (-nobspxhdr to disable)"},
       world_units_per_luxel{
           this, "world_units_per_luxel", 0, 0, 1024, &output_group, "enables output of DECOUPLED_LM BSPX lump"},
       litonly{this, "litonly", false, &output_group, "only write .lit file, don't modify BSP"},
@@ -405,6 +401,11 @@ light_settings::light_settings()
           "scale a DYNAMIC sun shadow by the baked sun visibility, so a dynamic shadow falling inside an "
           "already-baked shadow stops darkening it a second time (the Source 2 / CS2 'direct is dynamic, "
           "indirect is baked' blend, without re-authoring the bake)."},
+      sunvis_skyfill{this, "sunvis_skyfill", false, &experimental_group,
+          "SUNVIS: also count the _sunlight2/_sunlight3 SKY DOME toward sun visibility (the original behaviour). "
+          "Default OFF = DIRECT sun only, so the mask's shadow line is SHARP and matches the baked _sunlight "
+          "shadow. ON makes the mask a soft hemisphere-visibility (sky+sun) term, which reads past the baked "
+          "sun-shadow edge and lets a dynamic shadow leak there."},
 
       dirtdebug{this, {"dirtdebug", "debugdirt"},
           [&](const std::string &, parser_base_t &, source) {
@@ -504,6 +505,35 @@ void light_settings::initialize(int argc, const char **argv)
 
 void light_settings::light_postinitialize(int argc, const char **argv)
 {
+    // ---- protoanus-tools defaults -------------------------------------------------------
+    // See the matching block in qbsp_settings::postinitialize() for the rationale. This runs
+    // at light.cc's call site AFTER the Q2 game-target block, so Q2 keeps its own -bounce.
+    // A map's own worldspawn keys (source::MAP) still outrank everything set here.
+    if (!upstreamdefaults.value()) {
+        if (!sunvis.is_changed()) {
+            sunvis.set_value(true, settings::source::FORK_DEFAULT); // SUNVIS lump (-nosunvis)
+        }
+        if (!denoise.is_changed()) {
+            denoise.set_value(true, settings::source::FORK_DEFAULT); // OIDN pass (-nodenoise)
+        }
+        if (!write_normals.is_changed()) {
+            write_normals.set_value(true, settings::source::FORK_DEFAULT); // FACENORMALS (-nowrnormals)
+        }
+        if (!novanilla.is_changed()) {
+            novanilla.set_value(true, settings::source::FORK_DEFAULT); // (-novanilla 0)
+        }
+        if (!bspxhdr.is_changed()) {
+            bspxhdr.set_value(true, settings::source::FORK_DEFAULT); // LIGHTING_E5BGR9 (-nobspxhdr)
+        }
+        if (!bspxlux.is_changed()) {
+            bspxlux.set_value(true, settings::source::FORK_DEFAULT); // LIGHTINGDIR (-nobspxlux)
+        }
+        if (!bounce.is_changed()) {
+            bounce.set_value(2, settings::source::FORK_DEFAULT); // (-bounce 0)
+        }
+    }
+    // -----------------------------------------------------------------------------------
+
     if (gate.value() > 1) {
         logging::print("WARNING: -gate value greater than 1 may cause artifacts\n");
     }
@@ -526,20 +556,33 @@ void light_settings::light_postinitialize(int argc, const char **argv)
         write_litfile |= lightfile_t::lit;
     }
 
+    // bspxhdr/bspxlux carry a value now (see light.hh), so fold them into the bit masks here.
+    // This must NOT be done at construction or in reset(): light_main() calls light_reset()
+    // as its first statement, which assigns lightfile_t::none / luxfile_t::none, and that runs
+    // BEFORE preinitialize/initialize/postinitialize.
+    if (bspxhdr.value()) {
+        write_litfile |= lightfile_t::bspxhdr;
+    }
+    if (bspxlux.value()) {
+        write_luxfile |= luxfile_t::bspx;
+    }
+
+    // "enabled", not "requested on command line" -- with fork defaults these are frequently
+    // on without the user having typed anything. print_summary() reports the provenance.
     if (write_litfile & lightfile_t::lit)
-        logging::print(".lit colored light output requested on command line.\n");
+        logging::print(".lit colored light output enabled.\n");
     if (write_litfile & lightfile_t::bspx)
-        logging::print("BSPX colored light output requested on command line.\n");
+        logging::print("BSPX colored light output enabled.\n");
     if (write_litfile & lightfile_t::lit2)
-        logging::print(".lit (version 2) colored light output requested on command line.\n");
+        logging::print(".lit (version 2) colored light output enabled.\n");
     if (write_litfile & lightfile_t::lithdr)
-        logging::print(".lit (HDR) light output requested on command line.\n");
+        logging::print(".lit (HDR) light output enabled.\n");
     if (write_litfile & lightfile_t::bspxhdr)
-        logging::print("BSPX HDR light output requested on command line.\n");
+        logging::print("BSPX HDR light output enabled.\n");
     if (write_luxfile & luxfile_t::lux)
-        logging::print(".lux light directions output requested on command line.\n");
+        logging::print(".lux light directions output enabled.\n");
     if (write_luxfile & luxfile_t::bspx)
-        logging::print("BSPX light directions output requested on command line.\n");
+        logging::print("BSPX light directions output enabled.\n");
 
     if (debugmode == debugmodes::dirt) {
         light_options.dirt.set_value(true, settings::source::COMMANDLINE);
@@ -1133,12 +1176,14 @@ void SetLitNeeded(const bspdata_t &bspdata)
     }
 
     if (!light_options.write_litfile) {
+        // |= rather than =: this branch is only reached when the mask is empty today, but an
+        // assignment here would silently drop an already-set bit if that guard is ever loosened.
         if (light_options.novanilla.value()) {
-            light_options.write_litfile = lightfile_t::bspx;
+            light_options.write_litfile |= lightfile_t::bspx;
             logging::print("Colored light entities/settings detected: "
                            "bspxlit output enabled.\n");
         } else {
-            light_options.write_litfile = lightfile_t::lit;
+            light_options.write_litfile |= lightfile_t::lit;
             logging::print("Colored light entities/settings detected: "
                            ".lit output enabled.\n");
         }

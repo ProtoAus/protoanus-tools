@@ -52,6 +52,10 @@ static testresults_t QbspVisLight_Common(const std::filesystem::path &name, std:
         args.push_back("-nopercent");
         args.push_back("-loghulls");
     }
+    // pin upstream defaults first, so extra_qbsp_args can still override them
+    for (auto &arg : upstream_default_args()) {
+        args.push_back(arg);
+    }
     for (auto &extra : extra_qbsp_args) {
         args.push_back(extra);
     }
@@ -81,6 +85,10 @@ static testresults_t QbspVisLight_Common(const std::filesystem::path &name, std:
                                // read texture data etc. from there - we want the tests to behave the same
                                // during development as they do on CI (which doesn't have a Q2 install).
             "-path", wal_metadata_path.string()};
+        // pin upstream defaults first, so extra_light_args can still override them
+        for (auto &arg : upstream_default_args()) {
+            light_args.push_back(arg);
+        }
         for (auto &arg : extra_light_args) {
             light_args.push_back(arg);
         }
@@ -869,6 +877,79 @@ TEST(ltfaceQ2, surfaceLightsCulling)
     EXPECT_EQ(7, GetSurflightPoints());
 
     CheckFaceLuxelAtPoint(&bsp, &bsp.dmodels[0], {155, 78, 39}, {-480, 168, 64});
+}
+
+/**
+ * protoanus-tools ships different light defaults from upstream. Every other test here runs
+ * with -upstreamdefaults (see upstream_default_args), so this is the only place the fork's
+ * own values are exercised. "-upstreamdefaults 0" comes after the helper's token and wins.
+ *
+ * The payoff the user is after: no .lit and no .lux side file, with colour and direction
+ * carried inside the .bsp instead.
+ */
+TEST(forkDefaults, light)
+{
+    auto [bsp, bspx, lit] = QbspVisLight_Q1("q1_sunlight.map", {"-upstreamdefaults", "0"});
+
+    EXPECT_TRUE(light_options.sunvis.value()); // -nosunvis to disable
+    EXPECT_TRUE(light_options.denoise.value()); // -nodenoise
+    EXPECT_TRUE(light_options.write_normals.value()); // -nowrnormals
+    EXPECT_TRUE(light_options.novanilla.value()); // -novanilla 0
+    EXPECT_TRUE(light_options.bspxhdr.value()); // -nobspxhdr
+    EXPECT_TRUE(light_options.bspxlux.value()); // -nobspxlux
+    EXPECT_EQ(light_options.bounce.value(), 2); // -bounce 0
+
+    // ... and those two actually reach the output masks
+    EXPECT_TRUE(light_options.write_litfile & lightfile_t::bspxhdr);
+    EXPECT_TRUE(light_options.write_luxfile & luxfile_t::bspx);
+    // no side files: neither the plain .lit bit nor the .lux bit is set
+    EXPECT_FALSE(light_options.write_litfile & lightfile_t::lit);
+    EXPECT_FALSE(light_options.write_luxfile & luxfile_t::lux);
+
+    EXPECT_TRUE(bspx.find("LIGHTING_E5BGR9") != bspx.end());
+    EXPECT_TRUE(bspx.find("LIGHTINGDIR") != bspx.end());
+    EXPECT_TRUE(bspx.find("FACENORMALS") != bspx.end());
+    EXPECT_TRUE(bspx.find("SUNVIS") != bspx.end());
+}
+
+/**
+ * Regression: -lit2 is an exclusive output mode, and light/write.cc tested for it with
+ * whole-mask equality (== lit2). Any other lit bit in the mask -- this fork's default
+ * -bspxhdr, or upstream's own "-lit2 -bspxhdr" -- made that test false, control fell through
+ * to the "& lit2" early-out, and the run wrote NOTHING while printing success and exiting 0.
+ */
+TEST(forkDefaults, lit2StillWritesWithOtherLitBitsSet)
+{
+    // light_main is driven directly rather than through QbspVisLight_Q1: -lit2 deliberately
+    // returns before WriteBSPFile, so the harness's read-back of the lit bsp does not apply.
+    LoadTestmapQ1("q1_sunlight.map", {});
+    const auto bsp_path = fs::path(qbsp_options.bsp_path);
+
+    auto lit_path = fs::path(bsp_path).replace_extension(".lit");
+    std::error_code ec;
+    fs::remove(lit_path, ec);
+
+    light_main({"", "-nodefaultpaths", "-lit2", bsp_path.string()}); // fork defaults active
+
+    // both bits set: the fork's default -bspxhdr, plus the explicitly requested lit2
+    EXPECT_TRUE(light_options.write_litfile & lightfile_t::bspxhdr);
+    EXPECT_TRUE(light_options.write_litfile & lightfile_t::lit2);
+
+    ASSERT_TRUE(fs::exists(lit_path)) << "-lit2 wrote no file at all";
+    EXPECT_GT(fs::file_size(lit_path), 0u);
+}
+
+TEST(forkDefaults, lightUpstreamOptOut)
+{
+    QbspVisLight_Q1("q1_sunlight.map", {});
+
+    EXPECT_FALSE(light_options.sunvis.value());
+    EXPECT_FALSE(light_options.denoise.value());
+    EXPECT_FALSE(light_options.write_normals.value());
+    EXPECT_FALSE(light_options.novanilla.value());
+    EXPECT_FALSE(light_options.bspxhdr.value());
+    EXPECT_FALSE(light_options.bspxlux.value());
+    EXPECT_EQ(light_options.bounce.value(), 0);
 }
 
 TEST(ltfaceQ1, lightignore)

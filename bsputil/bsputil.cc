@@ -1489,12 +1489,17 @@ int bsputil_main(int _argc, const char **_argv)
             options.ignoreBrushes = ignoreBrushes;
             options.hullnum = hullnum;
 
-            DecompileBSP(&bsp, options, f);
+            const bool decompiled = DecompileBSP(&bsp, options, f);
 
             f.close();
 
             if (!f)
                 Error("{}", strerror(errno));
+
+            // An empty output file plus exit 0 is the exact "front-end sees success" failure this
+            // fork exists to stamp out. If nothing was decompiled, say so and exit non-zero.
+            if (!decompiled)
+                Error("nothing was decompiled; see the warning above");
         } else if (operation->primary_name() == "extract-bspx-lump") {
             auto setting = dynamic_cast<setting_combined *>(operation.get());
             std::string lump_name = setting->get<settings::setting_string>(0)->value();

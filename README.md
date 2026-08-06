@@ -10,7 +10,23 @@ Repo: <https://github.com/ProtoAus/protoanus-tools>
 
 ## What this fork adds over upstream
 
+> **Read this first: the defaults are not upstream's.** `qbsp`/`light` here default to the FTEQW-oriented
+> settings listed below, so `qbsp map.map map.bsp && light map.bsp` with no other arguments produces the
+> intended output. Pass **`-upstreamdefaults`** to either tool to compile exactly like upstream
+> ericw-tools. Every changed default is also printed in the `--- Options Summary ---` of each run's log.
+>
+> qbsp: `forcegoodtree` on, `wrbrushes` on, `noclip` on, `oldaxis` off.
+> light: `sunvis`, `denoise`, `wrnormals`, `novanilla`, `bspxhdr`, `bspxlux` on, `bounce` 2.
+>
+> **`wrbrushes` + `noclip` is what `-bspxonly` meant, and it means the .bsp has no clip hulls — only an
+> engine that reads the BSPX `BRUSHLIST` lump (FTEQW) can collide with it.** For a map aimed at
+> Quakespasm/QSS/vkQuake/vanilla, compile with `-noclip 0`. Full table and rationale in `CHANGES.md`.
+
 **Implemented**
+- **FTEQW-oriented defaults, with `-upstreamdefaults` to opt out.** See the note above. Also: `qbsp` now
+  packs `.wad` textures into the bsp *and* records correct dimensions for loose `.png`/`.tga` without
+  needing `-notex` — which used to be the only way to size loose textures, at the cost of silently
+  dropping the packed wad textures too. `-notex` now means purely "embed nothing".
 - **Non-zero exit code on argument errors.** Upstream `qbsp`/`vis`/`light` printed their help text and
   returned **0** on an unknown/invalid option or wrong operand count — so build front-ends (TrenchBroom
   compile profiles, scripts) saw "success" and silently shipped a map with *no lighting*. These tools now
@@ -42,7 +58,9 @@ Repo: <https://github.com/ProtoAus/protoanus-tools>
 
 This fork tracks ericw-tools **2.0.0-alpha** and remains **GPLv2-or-later** (see `COPYING` / `gpl_v3.txt`).
 All original copyrights and credits below are retained; the fork's additions are likewise GPL. Upstream is
-the authority for the tools' core documentation (<https://ericw-tools.readthedocs.io>); build instructions
+the authority for what each option *does* (<https://ericw-tools.readthedocs.io>) — but **not for which
+options are on**: this fork changes several defaults (see the note at the top), so upstream's docs are
+actively wrong about those. `-upstreamdefaults` makes them right again. Build instructions
 are unchanged (`build-windows.ps1` / `build-linux.sh`, CMake + Embree 4 + oneTBB — the `light -denoise`
 feature adds an optional Open Image Denoise dependency, auto-disabled if absent).
 

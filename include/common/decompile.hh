@@ -28,7 +28,9 @@ struct decomp_options
     int hullnum = 0;
 };
 
-void DecompileBSP(const mbsp_t *bsp, const decomp_options &options, std::ofstream &file);
+// Returns false (having written nothing) if the requested hull cannot be decompiled, so a
+// caller can fail loudly rather than leaving an empty .map behind a zero exit code.
+bool DecompileBSP(const mbsp_t *bsp, const decomp_options &options, std::ofstream &file);
 
 struct leaf_visualization_t
 {

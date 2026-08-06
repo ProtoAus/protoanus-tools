@@ -121,6 +121,11 @@ std::tuple<mbsp_t, bspxentries_t, std::optional<prtfile_t>> LoadTestmap(
         args.push_back("-verbose");
     }
 
+    // pin upstream defaults first, so a test's own extra_args can still override them
+    for (auto &arg : upstream_default_args()) {
+        args.push_back(arg);
+    }
+
     for (auto &arg : extra_args) {
         args.push_back(arg);
     }
@@ -581,6 +586,72 @@ TEST(testmapsQ1, optionsReset2)
 
     EXPECT_TRUE(qbsp_options.forcegoodtree.value());
     EXPECT_FALSE(qbsp_options.noskip.value());
+}
+
+/**
+ * protoanus-tools ships different defaults from upstream ericw-tools. Every other test in
+ * this file runs with -upstreamdefaults (see upstream_default_args), so this is the only
+ * place the fork's own values are exercised: "-upstreamdefaults 0" comes after the helper's
+ * token and wins at equal source.
+ */
+TEST(forkDefaults, qbsp)
+{
+    LoadTestmap("qbsp_simple_sealed.map", {"-upstreamdefaults", "0"});
+
+    EXPECT_TRUE(qbsp_options.forcegoodtree.value()); // -noforcegoodtree to disable
+    EXPECT_TRUE(qbsp_options.wrbrushes.value()); // -nowrbrushes
+    EXPECT_TRUE(qbsp_options.noclip.value()); // -noclip 0
+    EXPECT_FALSE(qbsp_options.oldaxis.value()); // -oldaxis
+    // NOT changed by the fork: texture embedding is controlled by the two-pass search in
+    // LoadTextureData, not by flipping this.
+    EXPECT_FALSE(qbsp_options.notextures.value());
+    EXPECT_TRUE(qbsp_options.software.value());
+}
+
+TEST(forkDefaults, qbspUpstreamOptOut)
+{
+    LoadTestmap("qbsp_simple_sealed.map", {});
+
+    EXPECT_FALSE(qbsp_options.forcegoodtree.value());
+    EXPECT_FALSE(qbsp_options.wrbrushes.value());
+    EXPECT_FALSE(qbsp_options.noclip.value());
+    EXPECT_TRUE(qbsp_options.oldaxis.value());
+}
+
+/**
+ * The fork's texture rule: pack a texture into the .bsp only when it is real miptex data
+ * from a .wad. A loose .png/.tga still contributes its true width/height -- upstream needed
+ * -notex for that, and -notex additionally suppressed the wad textures the user wanted kept.
+ */
+TEST(forkDefaults, looseTexturesSizedButNotEmbedded)
+{
+    auto loose_path = std::filesystem::path(testmaps_dir) / "q1_loose_textures";
+
+    // no -notex, and -upstreamdefaults 0 because the pass-2 size recovery is part of the fork's
+    // behaviour (the helper pins -upstreamdefaults for every other test).
+    const auto [bsp, bspx, prt] =
+        LoadTestmapQ1("q1_loose_textures.map", {"-upstreamdefaults", "0", "-path", loose_path.string()});
+
+    ASSERT_GE(bsp.dtex.textures.size(), 3);
+
+    for (const char *name : {"floor_purple_c", "wall_tan_a"}) {
+        SCOPED_TRACE(name);
+        const miptex_t *tex = nullptr;
+        for (auto &t : bsp.dtex.textures) {
+            if (t.name == name) {
+                tex = &t;
+                break;
+            }
+        }
+        ASSERT_NE(tex, nullptr);
+        EXPECT_FALSE(tex->null_texture);
+        // real dimensions recovered from the loose .png ...
+        EXPECT_EQ(tex->width, 64);
+        EXPECT_EQ(tex->height, 64);
+        // ... but only the header is written; a .png cannot be miptex.
+        EXPECT_EQ(tex->data.size(), sizeof(dmiptex_t));
+        EXPECT_THAT(tex->offsets, testing::ElementsAre(0, 0, 0, 0));
+    }
 }
 
 /**

@@ -7,6 +7,136 @@ This file tracks what the fork changes and why, so it can double as release note
 
 ## Implemented
 
+### change: the fork now ships its own DEFAULTS (and a `-upstreamdefaults` escape hatch)
+
+**Problem.** Getting a usable FTEQW map out of these tools meant remembering a 14-token compile profile
+(`-nooldaxis -forcegoodtree -nosoftware -bspxonly -notex` / `-sunvis -denoise -bounce 2 -bspxhdr -bspxlux
+-wrnormals -novanilla`), retyping it in every editor profile, and getting it right every time. Worse, two
+of those tokens did not do what they looked like they did — see below.
+
+**Cause.** Upstream's defaults target vanilla Quake compatibility, not an FTEQW mod with BSPX lighting and
+brush collision. Nothing was wrong with them; they were just the wrong starting point for this workflow.
+
+**Fix.** The following defaults changed. Each is individually overridable, and `-upstreamdefaults` turns
+the whole set off at once so the tools behave exactly like upstream ericw-tools.
+
+| tool | setting | upstream | here | turn it off with |
+|---|---|---|---|---|
+| qbsp | `forcegoodtree` | off | **on** | `-noforcegoodtree` |
+| qbsp | `wrbrushes` (BRUSHLIST bspx lump) | off | **on** | `-nowrbrushes` |
+| qbsp | `noclip` (drop the integer clip hulls) | off | **on** | `-noclip 0` |
+| qbsp | `oldaxis` | on | **off** | `-oldaxis` |
+| light | `sunvis` (SUNVIS bspx lump) | off | **on** | `-nosunvis` |
+| light | `denoise` (OIDN) | off | **on** | `-nodenoise` |
+| light | `wrnormals` (FACENORMALS) | off | **on** | `-nowrnormals` |
+| light | `novanilla` | off | **on** | `-novanilla 0` |
+| light | `bspxhdr` (LIGHTING_E5BGR9) | off | **on** | `-nobspxhdr` |
+| light | `bspxlux` (LIGHTINGDIR) | off | **on** | `-nobspxlux` |
+| light | `bounce` | 0 | **2** | `-bounce 0` |
+
+`wrbrushes` + `noclip` together are what `-bspxonly` meant. **Consequence worth stating plainly: a .bsp
+built with these defaults has no clip hulls, so only an engine that reads the BSPX `BRUSHLIST` lump
+(FTEQW) can collide with it.** In Quakespasm/QSS/vkQuake/vanilla the player falls through the world. If
+you are shipping a map for a vanilla-compatible engine, compile it with `-noclip 0` (or
+`-upstreamdefaults`).
+
+Two implementation notes. The upstream values are still the ones written in the constructors; the fork's
+are re-applied afterwards under a new `source::FORK_DEFAULT`, so **every changed default is listed in the
+`--- Options Summary ---` of every log** as `(from protoanus-tools default)` rather than being invisible.
+And `bspxhdr`/`bspxlux` were `setting_func`s — actions that could only ever OR a bit in, with no value, no
+default and no way back — so they are now real settings; that is what makes `-nobspxhdr`/`-nobspxlux`
+possible at all.
+
+**Two flags in the old profile did not do what they appeared to.** `-nooldaxis` is inert for ordinary
+brushwork: `common/mapfile.cc`'s `texture_axis_t(plane)` is the only brush-side call site and it takes the
+hardcoded `use_new_axis = false` default, never consulting the setting (the intended wiring is even
+written out as a comment at `include/common/mapfile.hh:95`). It is defaulted here for fidelity, but fixing
+the wiring is a separate job. `-nosoftware` has one behavioural consumer, a Quake II `subdivide` 240→496
+branch in `qbsp/qbsp.cc`, so it does nothing at all for Q1/HL/H2 — it is deliberately **not** defaulted.
+
+**Verify:** `qbsp <map> <bsp>` then `light <bsp>` with no other arguments now produces a bsp carrying
+`BRUSHLIST`, `FACENORMALS`, `LIGHTING_E5BGR9`, `LIGHTINGDIR` and `SUNVIS`, no `.lit`/`.lux` side files, and
+zero clipnodes; both logs list the changed defaults. `tests.exe`: 394 tests, 378 passed, 16 skipped, 0
+failed — the suite runs with `-upstreamdefaults` so it still guards upstream behaviour, plus five new
+`forkDefaults.*` tests covering these values. **Files:** `include/common/settings.hh`, `common/settings.cc`,
+`qbsp/qbsp.cc`, `include/qbsp/qbsp.hh`, `light/light.cc`, `include/light/light.hh`, `tests/*`.
+
+### change: `qbsp` packs WAD textures into the BSP and sizes loose images correctly, without `-notex`
+
+**Problem.** A map textured from loose `.png`/`.tga` (rather than a `.wad`) compiled to a bsp whose miptex
+entries were all `0x0` null textures, one `WARNING: unable to find texture` per texture. The workaround was
+`-notex` — but `-notex` *also* stops WAD textures being embedded. So a profile using `-notex` to get loose
+textures sized correctly was silently shipping a bsp with **no packed textures at all**, including the ones
+it did want packed.
+
+**Cause.** `LoadTextureData` (`qbsp/qbsp.cc`) tied the *search* to the *embed* decision through one flag:
+`mip_only = !notextures`. Without `-notex` the search only ever probed for miptex, so a loose `.png` was
+never found and never measured; with `-notex` the search widened but the embed was disabled outright.
+
+**Fix.** The two are now separate. The search runs in two passes — miptex first (which is what reaches
+`.wad`/`.pak` lumps, and keeps a loose replacement image from shadowing the wad original, ericw-tools issue
+#404), then the full extension list purely to recover width/height. The embed gate is unchanged and already
+said the right thing: `extension == MIP && !archive->external`. A `.png`/`.tga`/`.dds` is neither, so it is
+referenced by name and never packed, which is exactly "pack it into the BSP only when it's a WAD texture".
+
+`-notex` keeps its documented meaning and now matches it for the first time: **embed nothing**. It no longer
+influences the search, so texture dimensions are identical with and without it.
+
+`-upstreamdefaults` reproduces upstream's single-call search exactly (`mip_only = !notex`) rather than the
+two passes, so the flag really is an A/B against upstream and the test suite keeps guarding upstream's
+texture behaviour.
+
+Note `.dds` is still not in `img::extension_list` and stb cannot decode it, so a `.dds`-only texture remains
+unsized. A metadata-only DDS reader (magic + width/height at bytes 12/16) would close that; not done here.
+
+**Verify:** `q1_wad_mapname.map` → 5492 bytes of texture data (embedded); the same map with `-notex` → 52
+bytes (stubs). `q1_loose_textures.map` with no `-notex` → correct 64×64 dimensions, header-only data, and no
+warnings. `q1_loose_textures_ignored` still reads `orangestuff8` as 64×64 from the wad, not 16×16 from the
+loose png. **Files:** `qbsp/qbsp.cc`.
+
+### fix: `-lit2` silently produced no output at all
+
+**Problem.** `light -lit2 map.bsp` wrote nothing — no `.lit`, and the `.bsp` untouched — while printing
+`.lit (version 2) colored light output enabled.` and exiting **0**.
+
+**Cause.** `light/write.cc` tested for the exclusive lit2 mode with whole-mask *equality*,
+`write_litfile == lightfile_t::lit2`. Any other lit bit in the mask made that false, so the
+`WriteLitFile(..., 2, ...)` branch was skipped; `light/light.cc` then hit its `write_litfile & lit2`
+early-out and returned before writing the bsp. Latent upstream (`-lit2 -bspxhdr` was equally broken),
+but the `bspxhdr` default above made plain `-lit2` hit it every time.
+
+**Fix.** Bit test rather than mask equality, matching what `light.cc` already did. **Verify:**
+`light -lit2 a.bsp` now prints `Writing a.lit` and produces a 118-byte file; covered by
+`forkDefaults.lit2StillWritesWithOtherLitBitsSet`. **Files:** `light/write.cc`.
+
+### fix: `bsputil --decompile-hull` reported success after writing an empty file
+
+**Problem.** With `noclip` now a default, decompiling a hull of a fork-built bsp produced a 0-byte
+`.map` and exit **0** — the same "front-end sees success" failure shape this fork exists to remove.
+Found while reviewing the clipnodes guard added above: the guard fixed the out-of-bounds read but
+left the caller unable to tell that nothing had been written.
+
+**Fix.** `DecompileBSP` returns `bool`; `bsputil` raises an error when it returns false. **Verify:**
+exit 1 with the warning, instead of exit 0 with an empty file. **Files:** `common/decompile.cc`,
+`include/common/decompile.hh`, `bsputil/bsputil.cc`.
+
+### fix: `DecompileBSP` read out of bounds on a bsp with no clipnodes
+
+**Problem.** Decompiling hull 1+ of a bsp built with `-noclip` / `-bspxonly` indexed an empty
+`dclipnodes` array — an assert in a debug build, silent undefined behaviour in a release one. Reachable
+from `bsputil --decompile-hull`, and now much easier to hit since `noclip` is a default.
+
+**Fix.** `DecompileBSP` checks for `hullnum > 0 && dclipnodes.empty()` up front, warns, and returns before
+writing a partial `.map`. **Files:** `common/decompile.cc`.
+
+### fix: `light.exe` shipped without `libOpenImageDenoise-2.dll`
+
+**Problem.** The OIDN runtime copy step globbed `*OpenImageDenoise.dll`, which does not match MSYS2's
+ABI-suffixed `libOpenImageDenoise-2.dll`. That DLL is a **load-time** import of `light.exe`, so a light built
+into a fresh directory would not start at all off a machine with `ucrt64/bin` on `PATH`. It only worked
+because the DLL had been copied into the deploy folder by hand. Now that `-denoise` is on by default, this
+would have broken every fresh build. **Fix.** Match the suffixed name too. **Files:** `light/CMakeLists.txt`.
+
 ### fix: `light` SIGSEGV on alpha/translucent faces with no pixel data
 
 **Problem.** `light` crashed (segfault, exit `0xC0000005`) during Direct Lighting on maps with alpha-tested

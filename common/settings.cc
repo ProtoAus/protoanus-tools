@@ -249,6 +249,7 @@ const char *setting_base::sourceString() const
 {
     switch (_source) {
         case source::DEFAULT: return "default";
+        case source::FORK_DEFAULT: return "protoanus-tools default";
         case source::GAME_TARGET: return "game target";
         case source::IMPLIED: return "implied";
         case source::MAP: return "map";
@@ -628,7 +629,7 @@ void setting_container::print_help(bool fatal)
 
 void setting_container::print_summary()
 {
-    logging::print("\n--- Options Summary ---\n");
+    logging::print("\n--- Options Summary (protoanus-tools, fork of ericw-tools) ---\n");
     for (auto setting : _settings) {
         if (setting->is_changed()) {
             logging::print("    \"{}\" was set to \"{}\" (from {})\n", setting->primary_name(), setting->string_value(),
@@ -817,7 +818,9 @@ common_settings::common_settings()
           "increase texture saturation to match original Q2 tools"},
       logfile{this, "logfile", "auto", "\"path\"", &logging_group,
           "File to output logging data to. If unchanged, it is set by the tool."},
-      logappend{this, "logappend", false, &logging_group, "Whether to append to log file or replace"}
+      logappend{this, "logappend", false, &logging_group, "Whether to append to log file or replace"},
+      upstreamdefaults{this, "upstreamdefaults", false, nullptr,
+          "ignore this fork's changed default settings and behave exactly like upstream ericw-tools"}
 {
 }
 

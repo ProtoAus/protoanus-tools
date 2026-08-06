@@ -313,7 +313,14 @@ Experimental options
 
 .. option:: -bspxlux
 
-   Writes lux data into the bsp itself.
+   Writes lux data into the bsp itself (the ``LIGHTINGDIR`` BSPX lump).
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      :option:`-nobspxlux`.
+
+.. option:: -nobspxlux
+
+   Disable :option:`-bspxlux`.
 
 .. option:: -lmscale n
 
@@ -337,7 +344,21 @@ Experimental options
 
 .. option:: -bspxhdr
 
-   Writes e5bgr9 data into the bsp itself.
+   Writes e5bgr9 data into the bsp itself (the ``LIGHTING_E5BGR9`` BSPX lump).
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      :option:`-nobspxhdr`.
+
+      Consequence worth knowing: because this sets a lit-output bit, the automatic
+      "coloured lights detected, enabling .lit" path never fires, so colour lives only
+      in ``LIGHTING_E5BGR9`` -- there is no ``.lit`` side file and no ``RGBLIGHTING``
+      lump. That is the intent (one self-contained .bsp), but an engine that reads
+      neither will show greyscale lighting. Use :option:`-lit` for a side file or
+      :option:`-bspxlit` for an LDR coloured BSPX lump.
+
+.. option:: -nobspxhdr
+
+   Disable :option:`-bspxhdr`.
 
 .. option:: -novanilla
 
@@ -345,9 +366,23 @@ Experimental options
    be omitted if there are coloured lights. Implies :option:`-bspxlit`. :option:`-lit`
    will no longer be implied by the presence of coloured lights.
 
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      ``-novanilla 0``. There is no ``-nonovanilla``: this is a plain boolean rather than
+      an invertible one, precisely because its own name already begins with "no" (an
+      invertible option decides truth by testing for that prefix, so the inverted form
+      would collide with the option itself). ``-nonovanilla`` is an unknown option and
+      exits non-zero.
+
 .. option:: -wrnormals
-   
-   Writes normal data into the bsp itself.
+
+   Writes normal data into the bsp itself (the ``FACENORMALS`` BSPX lump).
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      :option:`-nowrnormals`.
+
+.. option:: -nowrnormals
+
+   Disable :option:`-wrnormals`.
 
 .. option:: -arghradcompat
 
@@ -1233,3 +1268,54 @@ Copyright
 
 This is free software: you are free to change and redistribute it. There
 is NO WARRANTY, to the extent permitted by law.
+
+.. option:: -bounce n
+
+   Number of indirect bounce passes.
+
+   .. note:: protoanus-tools defaults this to **2** (upstream: 0). Disable with
+      ``-bounce 0``. A map's own ``_bounce`` worldspawn key still wins, and Quake II
+      keeps its own game-target default of 1.
+
+      Bounced light is **greyscale** unless you also raise ``bouncecolorscale``
+      (``-bouncecolorscale`` / ``_bouncecolorscale``), which defaults to 0.
+
+.. option:: -denoise
+
+   Denoise the lightmap with Intel Open Image Denoise. Pairs with a low
+   :option:`-sunsamples` count: fewer, noisier samples plus a denoise pass is much
+   faster than brute force for the same visual result.
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: has no such option).
+      Disable with :option:`-nodenoise`.
+
+      Two caveats. The pass is not bit-deterministic across CPUs and thread counts, so
+      the same map and tools no longer produce byte-identical output. And on a build
+      without OIDN compiled in it silently does nothing, while still reporting as
+      enabled in the options summary.
+
+.. option:: -nodenoise
+
+   Disable :option:`-denoise`.
+
+.. option:: -sunvis
+
+   Write a ``SUNVIS`` BSPX lump: one byte per luxel giving how much of the sun that
+   luxel can see (0 = fully occluded, 255 = fully lit), parallel to the lightmap. Lets
+   an engine scale a *dynamic* sun shadow by the baked sun visibility, so a dynamic
+   shadow falling inside an already-baked shadow stops darkening it twice.
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: has no such option).
+      Disable with :option:`-nosunvis`. The lump costs one byte per luxel on every map.
+
+   .. warning:: ``-sunvis`` with :option:`-litonly` writes no lump -- the gather step
+      lives in the non-litonly path.
+
+.. option:: -nosunvis
+
+   Disable :option:`-sunvis`.
+
+.. option:: -upstreamdefaults
+
+   Ignore all of protoanus-tools' changed defaults and behave exactly like upstream
+   ericw-tools. Also accepted by ``qbsp``.

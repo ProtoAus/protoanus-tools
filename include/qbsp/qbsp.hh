@@ -190,7 +190,7 @@ public:
     setting_bool missing_textures_as_zero_size;
     setting_enum<conversion_t> convertmapformat;
     setting_invertible_bool oldaxis;
-    setting_bool forcegoodtree;
+    setting_invertible_bool forcegoodtree;
     setting_scalar midsplitsurffraction;
     setting_int32 maxnodesize;
     setting_bool oldrottex;
@@ -212,7 +212,7 @@ public:
     setting_bool objexport;
     setting_bool noextendedsurfflags;
     setting_bool noextendedcontentflags;
-    setting_bool wrbrushes;
+    setting_invertible_bool wrbrushes;
     setting_redirect wrbrushesonly;
     setting_bool bmodelcontents;
     setting_bool omitdetail;

@@ -161,8 +161,14 @@ if (OpenImageDenoise_FOUND)
 	# WITHOUT the lib prefix. Derive the runtime dir from the package's cmake config dir.
 	get_filename_component(OIDN_ROOT "${OpenImageDenoise_DIR}/../../.." ABSOLUTE)
 	set(OIDN_BIN_DIR "${OIDN_ROOT}/bin")
-	# main + core dlls: copy verbatim
-	file(GLOB OIDN_MAIN_DLLS "${OIDN_BIN_DIR}/*OpenImageDenoise.dll" "${OIDN_BIN_DIR}/*OpenImageDenoise_core.dll")
+	# main + core dlls: copy verbatim.  The main lib carries an ABI suffix on MSYS2
+	# ("libOpenImageDenoise-2.dll") and it is a LOAD-TIME import of light.exe, so a glob
+	# that only matched the un-suffixed "*OpenImageDenoise.dll" produced a light.exe that
+	# would not start off a machine with ucrt64/bin on PATH.  Match the suffixed form too.
+	file(GLOB OIDN_MAIN_DLLS
+		"${OIDN_BIN_DIR}/*OpenImageDenoise.dll"
+		"${OIDN_BIN_DIR}/*OpenImageDenoise-[0-9].dll"
+		"${OIDN_BIN_DIR}/*OpenImageDenoise_core.dll")
 	foreach(_dll ${OIDN_MAIN_DLLS})
 		add_custom_command(TARGET light POST_BUILD
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:light>")

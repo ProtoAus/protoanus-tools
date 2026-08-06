@@ -129,19 +129,32 @@ Options
 
 .. option:: -oldaxis
 
-   Use the original QBSP texture alignment algorithm. Enabled by default.
+   Use the original QBSP texture alignment algorithm.
+
+   .. note:: protoanus-tools defaults this **off** (upstream defaults it on).
+      Caveat: the setting is currently inert for ordinary brushwork -- the brush-side
+      call in ``common/mapfile.cc`` uses the hardcoded ``use_new_axis = false`` default
+      and never reads it. Only ``misc_external_mesh`` planar UVs consult it today.
 
 .. option:: -nooldaxis
 
-   Use alternate texture alignment algorithm. The default is to use the
-   original QBSP texture alignment algorithm, which required the
+   Use alternate texture alignment algorithm, which required the
    :option:`-oldaxis` switch in tyrutils-ericw v0.15.1 and earlier.
+   This is the protoanus-tools default; see the caveat above.
 
 .. option:: -forcegoodtree
 
    Force use of expensive processing for SolidBSP stage. Often results
    in a more optimal BSP file in terms of file size, at the expense of
    extra processing time.
+
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      :option:`-noforcegoodtree`. Note this also applies the precise split to bmodels,
+      which upstream leaves on the fast heuristic.
+
+.. option:: -noforcegoodtree
+
+   Disable :option:`-forcegoodtree`, restoring the fast BrushBSP heuristic.
 
 .. option:: -leaktest
 
@@ -302,11 +315,26 @@ Options
    allows for arbitrary collision sizes in engines that support it,
    currently only FTEQW.
 
+   .. note:: **Enabled by default in protoanus-tools** (upstream: off). Disable with
+      :option:`-nowrbrushes` / ``-nobspx``. On its own this is purely additive -- the
+      clip hulls are still written, so the map stays loadable everywhere.
+
+.. option:: -nowrbrushes
+            -nobspx
+
+   Disable :option:`-wrbrushes`.
+
 .. option:: -wrbrushesonly
             -bspxonly
 
    :option:`-wrbrushes` combined with :option:`-noclip` argument. This is NOT backwards
    compatible.
+
+   .. warning:: protoanus-tools defaults **both** of these on, i.e. ``-bspxonly`` is the
+      default behaviour. The resulting .bsp contains no clip hulls at all, so **only an
+      engine that reads the BSPX BRUSHLIST lump (FTEQW) can collide with it** -- in
+      Quakespasm, QSS, vkQuake or vanilla the player falls through the world. Compile
+      with ``-noclip 0`` (or :option:`-upstreamdefaults`) for a vanilla-compatible map.
 
 .. option:: -bmodelcontents
 
@@ -328,6 +356,16 @@ Options
    but is not backwards compatible but will work in FTEQW and QSS.
 
    Note that the textures still need to be available to qbsp.
+
+   .. note:: In protoanus-tools this flag is purely an output switch: **embed nothing.**
+      It no longer changes which files are searched, so recorded texture dimensions are
+      identical with and without it.
+
+      You probably do not need it. By default this fork embeds a texture only when it is
+      real miptex data from a ``.wad``; a loose ``.png``/``.tga`` is never embedded but
+      still contributes its true width/height. Upstream required ``-notex`` to get loose
+      textures sized at all -- which also suppressed the ``.wad`` textures you wanted
+      kept. ``.dds`` is still unreadable to qbsp and remains unsized.
 
    Technical details: ``LUMP_TEXTURES`` is still written, but each texture
    within is the ``dmiptex_t`` header only (with no texture data following),
@@ -415,6 +453,11 @@ Options
 .. option:: -includeskip
 
    Emit skip/nodraw faces (default is to discard them). Mainly for Q2RTX.
+
+.. option:: -upstreamdefaults
+
+   Ignore all of protoanus-tools' changed defaults and behave exactly like upstream
+   ericw-tools. Also accepted by ``light``.
 
 .. option:: -threads n
 

@@ -785,6 +785,39 @@ void qbsp_settings::postinitialize(int argc, const char **argv)
         load_entity_def(def);
     }
 
+    // ---- protoanus-tools defaults -------------------------------------------------------
+    // Upstream's values are deliberately left in the constructors above; they are re-resolved
+    // here instead so that (a) the delta to upstream is one greppable block, and (b) each one
+    // shows up in the "--- Options Summary ---" as "(from protoanus-tools default)", because
+    // print_summary() filters on is_changed(). Editing the literals would have produced logs
+    // identical to upstream's while the BSP differed.
+    //
+    // Placed AFTER the game-target block above, so a game target that has an opinion wins.
+    // Every one is individually overridable, and "-upstreamdefaults" disables the lot.
+    if (!upstreamdefaults.value()) {
+        if (!forcegoodtree.is_changed()) {
+            // exact BrushBSP splits rather than the fast heuristic (-noforcegoodtree)
+            forcegoodtree.set_value(true, settings::source::FORK_DEFAULT);
+        }
+        if (!wrbrushes.is_changed()) {
+            // BRUSHLIST bspx lump: exact brush collision in engines that read it (-nowrbrushes)
+            wrbrushes.set_value(true, settings::source::FORK_DEFAULT);
+        }
+        if (!noclip.is_changed()) {
+            // ...and drop the integer clip hulls entirely, which is what -bspxonly means.
+            // NOTE this makes the .bsp collide ONLY in an engine that reads BRUSHLIST (FTEQW).
+            // Restore vanilla-compatible collision with "-noclip 0".
+            noclip.set_value(true, settings::source::FORK_DEFAULT);
+        }
+        if (!oldaxis.is_changed()) {
+            // -nooldaxis. Currently inert for .map brushwork -- common/mapfile.cc's
+            // texture_axis_t(plane) call takes the hardcoded use_new_axis=false default and
+            // never consults this setting -- but set for fidelity with the documented intent.
+            oldaxis.set_value(false, settings::source::FORK_DEFAULT);
+        }
+    }
+    // -----------------------------------------------------------------------------------
+
     common_settings::postinitialize(argc, argv);
 }
 
@@ -1632,24 +1665,48 @@ static void LoadTextureData()
         miptex.name = map.miptex[i].name;
 
         {
-            // i.e. only allow loose (non-.wad) textures if -notex is in use
-            const bool mip_only = !qbsp_options.notextures.value();
+            // Two passes, because only a Quake miptex can live inside a .bsp but every
+            // texture needs its true width/height recorded.
+            //
+            // Pass 1 asks for mips ONLY, which is what reaches .wad/.pak lumps: mip_only
+            // swaps the extension table for a single {"", ext::MIP} entry (common/imglib.cc).
+            // Probing it first is what keeps a loose replacement .png from shadowing the wad
+            // original (ericw-tools issue #404).
+            //
+            // Under -upstreamdefaults we instead reproduce upstream's single call exactly,
+            // mip_only = !notextures: upstream widened the search ONLY when -notex was given,
+            // and tests/test_qbsp.cc's looseTextures/looseTexturesIgnored pin that behaviour.
+            const bool upstream = qbsp_options.upstreamdefaults.value();
+            auto result = img::load_texture(map.miptex[i].name, true, qbsp_options.target_game, qbsp_options, false,
+                upstream ? !qbsp_options.notextures.value() : true);
 
-            auto [tex, pos, file] =
-                img::load_texture(map.miptex[i].name, true, qbsp_options.target_game, qbsp_options, false, mip_only);
+            // Pass 2: no mip anywhere, so retry over the full extension list
+            // (textures/NAME.png/.jpg/.tga/.wal). None of those can be embedded in a Quake
+            // bsp, but finding one lets us write the real size instead of a 0x0 stub, and
+            // spares the map a "unable to find texture" warning per surface.
+            if (!upstream && !std::get<0>(result)) {
+                result =
+                    img::load_texture(map.miptex[i].name, true, qbsp_options.target_game, qbsp_options, false, false);
+            }
+
+            // by reference: the embed below MOVES out of `file`.
+            auto &[tex, pos, file] = result;
 
             if (!tex) {
-                if (pos.archive) {
-                    logging::print("WARNING: unable to load texture {} in archive {}\n", map.miptex[i].name,
-                        pos.archive->pathname);
-                } else {
-                    logging::print("WARNING: unable to find texture {}\n", map.miptex[i].name);
-                }
+                // `pos` is always zeroed on failure (load_texture's only failure return is
+                // `{nullopt, {}, {}}`), so the old "unable to load ... in archive ..." arm
+                // was unreachable.
+                logging::print("WARNING: unable to find texture {}\n", map.miptex[i].name);
             } else {
                 miptex.width = tex->meta.width;
                 miptex.height = tex->meta.height;
 
-                // only mips can be embedded directly
+                // Only mips can be embedded directly -- this is the "pack it into the BSP
+                // only when it came from a .wad" rule. A .png/.dds/.tga is both non-MIP and
+                // flagged external, so it is referenced by name and never packed.
+                // `tex` non-null implies `pos.archive` non-null: load_texture's sole success
+                // return sits inside `if (auto pos = fs::where(...))`, and resolve_result's
+                // operator bool IS (bool)archive. Do not hoist this out of the else.
                 if (!qbsp_options.notextures.value() && !pos.archive->external &&
                     tex->meta.extension == img::ext::MIP) {
                     miptex.data = std::move(file.value());

@@ -1366,14 +1366,27 @@ static void DecompileEntity(
     ewt::print(file, "}}\n");
 }
 
-void DecompileBSP(const mbsp_t *bsp, const decomp_options &options, std::ofstream &file)
+bool DecompileBSP(const mbsp_t *bsp, const decomp_options &options, std::ofstream &file)
 {
+    // A bsp compiled with -noclip (which -bspxonly implies, and which is a default in this
+    // fork) carries NO clipnodes: dclipnodes is empty and every headnode[1..] is 0. The
+    // hull path below indexes dclipnodes directly, which is then out of bounds -- silent UB
+    // in a release build rather than an assert. Bail before writing a partial .map.
+    if (options.hullnum > 0 && bsp->dclipnodes.empty()) {
+        logging::print("WARNING: hull {} was requested, but this bsp has no clipnodes "
+                       "(compiled with -noclip / -bspxonly). Nothing to decompile.\n",
+            options.hullnum);
+        return false;
+    }
+
     auto entdicts = EntData_Parse(*bsp);
 
     for (size_t i = 0; i < entdicts.size(); ++i) {
         // entity 0 is implicitly worldspawn (model 0)
         DecompileEntity(bsp, options, file, entdicts[i], i == 0);
     }
+
+    return true;
 }
 
 // MARK: - leaf visualization

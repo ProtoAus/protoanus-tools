@@ -1373,7 +1373,12 @@ void SaveLightmapSurfaces(bspdata_t *bspdata, const fs::path &source)
 
     logging::print("Lighting Completed.\n\n");
 
-    if (light_options.write_litfile == lightfile_t::lit2) {
+    // Bit test, not whole-mask equality. -lit2 is an exclusive output mode, and upstream
+    // spelled that as `== lit2`, which silently stopped matching the moment ANY other lit bit
+    // was also set -- e.g. this fork's default -bspxhdr, but equally upstream's own
+    // `-lit2 -bspxhdr`. Control then fell through to the `& lit2` early-out at light.cc, so the
+    // run wrote NOTHING AT ALL and still exited 0. light.cc already uses `&`; match it.
+    if (light_options.write_litfile & lightfile_t::lit2) {
         WriteLitFile(bsp, faces_sup, source, 2, lit_filebase, lux_filebase, hdr_filebase);
         return; // run away before any files are written
     }

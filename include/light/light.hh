@@ -67,6 +67,11 @@ public:
     int style;
     std::string suntexture;
     const img::texture *suntexture_value;
+    // protoanus-tools (SUNVIS): true for the _sunlight2/_sunlight3 SKY DOME suns.  These are excluded from
+    // the SUNVIS lump by default (unless -sunvis_skyfill) so the mask measures DIRECT sun visibility only and
+    // its shadow line stays sharp -- the dome is a soft hemisphere fill that otherwise keeps the mask "lit"
+    // well past the baked sun-shadow edge, so a dynamic shadow leaked past that line.
+    bool skydome = false;
 };
 
 class modelinfo_t;
@@ -405,7 +410,10 @@ public:
     setting_bool surflight_dump;
     setting_scalar surflight_subdivide;
     setting_bool onlyents;
-    setting_bool write_normals;
+    setting_invertible_bool write_normals;
+    // NOT invertible: the primary name already starts with "no", and
+    // setting_invertible_bool::parse() decides truth by testing for a leading "no", so
+    // "-novanilla" would parse as FALSE. Turn it off with "-novanilla 0".
     setting_bool novanilla;
     setting_scalar gate;
     setting_int32 sunsamples;
@@ -424,11 +432,15 @@ public:
     setting_func lit2;
     setting_func bspxlit;
     setting_func lux;
-    setting_func bspxlux;
+    // bspxlux/bspxhdr are real settings rather than setting_funcs so that they can carry a
+    // DEFAULT and can be switched off (-nobspxlux / -nobspxhdr). A setting_func stores no
+    // value, is skipped by reset()/print_summary(), and its lambda can only ever OR a bit
+    // in -- there is no path back. The bits are applied in light_postinitialize().
+    setting_invertible_bool bspxlux;
     setting_func bspxonly;
     setting_func bspx;
     setting_func hdr;
-    setting_func bspxhdr;
+    setting_invertible_bool bspxhdr;
     setting_scalar world_units_per_luxel;
     setting_bool litonly;
     setting_bool nolights;
@@ -438,10 +450,11 @@ public:
     setting_bool lightgrid;
     setting_vec3 lightgrid_dist;
     setting_enum<lightgrid_format_t> lightgrid_format;
-    setting_bool denoise;
+    setting_invertible_bool denoise;
     setting_string propshadowclasses;
     setting_bool propvertexlight;
-    setting_bool sunvis;
+    setting_invertible_bool sunvis;
+    setting_bool sunvis_skyfill;
 
     setting_func dirtdebug;
     setting_func bouncedebug;

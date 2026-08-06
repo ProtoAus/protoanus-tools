@@ -16,6 +16,18 @@ const std::vector<std::string> &get_current_test_log()
     return current_test_log_messages;
 }
 
+const std::vector<std::string> &upstream_default_args()
+{
+    // One switch, not a list of -noX tokens. Individual tokens parse as source::COMMANDLINE,
+    // which outranks source::MAP -- so pinning "-bounce 0" here would also override a test
+    // map's own "_bounce" worldspawn key, which is exactly how ltfaceQ1.bouncecolorscale and
+    // ltfaceQ1.bouncecolorscaleLightgrids broke. -upstreamdefaults instead SKIPS the fork's
+    // default blocks, leaving each setting at its upstream value and source::DEFAULT, so map
+    // keys apply normally.
+    static const std::vector<std::string> args{"-upstreamdefaults"};
+    return args;
+}
+
 class clear_shared_data_listener : public testing::TestEventListener
 {
 public:
