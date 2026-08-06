@@ -1398,7 +1398,13 @@ static void LightFace_Sky(const mbsp_t *bsp, const sun_t *sun, lightsurf_t *ligh
     // instead would make the engine treat it as fully sunlit and let a dynamic shadow darken a
     // surface the sun never reached. Negative suns (PostProcessLightFace) are excluded: they
     // subtract light and have no meaningful visibility.
-    const bool sunvis_track = (!lightsurf->sunvis_total.empty()) && sun->sunlight > 0;
+    //
+    // SKY DOME EXCLUDED (default): _sunlight2/_sunlight3 dome suns are a soft hemisphere fill, so counting
+    // them turned the mask into sky-visibility (AO) -- it stayed "lit" well past the baked _sunlight shadow
+    // edge, and a dynamic shadow leaked there.  Excluding them makes the mask measure DIRECT sun visibility,
+    // so its shadow line is sharp and matches the baked sun shadow.  -sunvis_skyfill restores the old sum.
+    const bool sunvis_track = (!lightsurf->sunvis_total.empty()) && sun->sunlight > 0 &&
+                              (!sun->skydome || light_options.sunvis_skyfill.value());
     if (sunvis_track) {
         for (auto &tot : lightsurf->sunvis_total)
             tot += sun->sunlight;

@@ -404,7 +404,7 @@ static bool Dirt_ResolveFlag(const settings::worldspawn_keys &cfg, int dirtInt)
  * =============
  */
 static void AddSun(const settings::worldspawn_keys &cfg, const qvec3f &sunvec, float light, const qvec3f &color,
-    int dirtInt, float sun_anglescale, const int style, const std::string &suntexture)
+    int dirtInt, float sun_anglescale, const int style, const std::string &suntexture, bool skydome = false)
 {
     if (light == 0.0f)
         return;
@@ -418,6 +418,7 @@ static void AddSun(const settings::worldspawn_keys &cfg, const qvec3f &sunvec, f
     sun.dirt = Dirt_ResolveFlag(cfg, dirtInt);
     sun.style = style;
     sun.suntexture = suntexture;
+    sun.skydome = skydome;   // protoanus-tools (SUNVIS): sky-dome suns are excluded from the sun-visibility mask
     if (!suntexture.empty())
         sun.suntexture_value = img::find(suntexture);
     else
@@ -585,7 +586,7 @@ static void SetupSkyDome(const settings::worldspawn_keys &cfg, float upperLight,
             /* insert top hemisphere light */
             if (sunlight2value > 0) {
                 AddSun(cfg, direction, sunlight2value, upperColor, upperDirt, upperAnglescale, upperStyle,
-                    upperSuntexture);
+                    upperSuntexture, true /*skydome*/);
             }
 
             direction[2] = -direction[2];
@@ -593,7 +594,7 @@ static void SetupSkyDome(const settings::worldspawn_keys &cfg, float upperLight,
             /* insert bottom hemisphere light */
             if (sunlight3value > 0) {
                 AddSun(cfg, direction, sunlight3value, lowerColor, lowerDirt, lowerAnglescale, lowerStyle,
-                    lowerSuntexture);
+                    lowerSuntexture, true /*skydome*/);
             }
 
             /* move */
@@ -608,12 +609,14 @@ static void SetupSkyDome(const settings::worldspawn_keys &cfg, float upperLight,
     /* create vertical sun */
     if (sunlight2value > 0) {
         AddSun(
-            cfg, {0.0, 0.0, -1.0}, sunlight2value, upperColor, upperDirt, upperAnglescale, upperStyle, upperSuntexture);
+            cfg, {0.0, 0.0, -1.0}, sunlight2value, upperColor, upperDirt, upperAnglescale, upperStyle, upperSuntexture,
+            true /*skydome*/);
     }
 
     if (sunlight3value > 0) {
         AddSun(
-            cfg, {0.0, 0.0, 1.0}, sunlight3value, lowerColor, lowerDirt, lowerAnglescale, lowerStyle, lowerSuntexture);
+            cfg, {0.0, 0.0, 1.0}, sunlight3value, lowerColor, lowerDirt, lowerAnglescale, lowerStyle, lowerSuntexture,
+            true /*skydome*/);
     }
 }
 
